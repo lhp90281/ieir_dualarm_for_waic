@@ -33,6 +33,7 @@
       <param name="joint_state_topic">/joint_states</param>
       <param name="command_topic">/ctrl/command</param>
       <param name="gains_topic">/ctrl/gains</param>
+      <param name="switch_hold_duration_sec">0.0</param>
     </hardware>
 
     <xacro:sim_dm_joint name="left_joint_0" effort_max="40.0"/>

@@ -25,11 +25,19 @@ from launch_ros.substitutions import FindPackageShare
 
 def launch_setup(context, *args, **kwargs):
     controller_type = LaunchConfiguration('controller_type').perform(context)
+    model = LaunchConfiguration('model').perform(context).strip().lower()
     
     # All controllers now use the same torque-actuator MJCF. The simulator
     # applies the same MIT-mode equation as the real DM motor path:
     # tau = torque_ff + kp*(q_des-q) + kd*(v_des-v).
-    mujoco_config = 'simulate.yaml'
+    if model == 'dual_arm':
+        mujoco_config = 'simulate.yaml'
+    elif model == 'waist_dual_arm':
+        mujoco_config = 'simulate_waist.yaml'
+    else:
+        raise RuntimeError(
+            "model must be one of ('dual_arm', 'waist_dual_arm'); "
+            f"got {model!r}")
     
     # Set environment variable for MuJoCo config file selection
     set_config_env = SetEnvironmentVariable('EIRIARM_MUJOCO_CONFIG', mujoco_config)
@@ -64,6 +72,7 @@ def launch_setup(context, *args, **kwargs):
                     'hardware': 'sim',
                     'controller_type': LaunchConfiguration('controller_type'),
                     'enable_gripper': LaunchConfiguration('enable_gripper'),
+                    'model': LaunchConfiguration('model'),
                 }.items()
             )
         ]
@@ -91,10 +100,17 @@ def generate_launch_description():
         default_value='false',
         description='Enable gripper controller'
     )
+
+    model_arg = DeclareLaunchArgument(
+        'model',
+        default_value='dual_arm',
+        description='MuJoCo model: dual_arm or waist_dual_arm'
+    )
     
     return LaunchDescription([
         controller_type_arg,
         gui_arg,
         enable_gripper_arg,
+        model_arg,
         OpaqueFunction(function=launch_setup),
     ])

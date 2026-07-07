@@ -28,6 +28,7 @@ import time
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy
 from geometry_msgs.msg import PoseStamped
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
@@ -105,6 +106,14 @@ class CartesianKeyboardController(Node):
         self.right_homing_fk_sub = self.create_subscription(
             PoseStamped, '/cartesian_position_controller/right_homing_fk',
             self.right_homing_fk_callback, 10)
+        state_qos = QoSProfile(depth=1)
+        state_qos.reliability = ReliabilityPolicy.BEST_EFFORT
+        self.left_cartesian_state_sub = self.create_subscription(
+            PoseStamped, '/cartesian_position_controller/left_cartesian_state',
+            self.left_cartesian_state_callback, state_qos)
+        self.right_cartesian_state_sub = self.create_subscription(
+            PoseStamped, '/cartesian_position_controller/right_cartesian_state',
+            self.right_cartesian_state_callback, state_qos)
 
         self.initial_joint_state_received = False
         self.joint_positions = {}
@@ -115,7 +124,17 @@ class CartesianKeyboardController(Node):
         self.running = True
 
         self.get_logger().info('Cartesian Keyboard Controller started')
-        self.get_logger().info(f'Step size: {self.step_size:.4f} m, Update rate: {self.update_rate} Hz')
+        self.get_logger().info(
+            f'Step size: {self.step_size:.4f} m, rotation: {math.degrees(self.rot_step):.1f} deg, '
+            f'update rate: {self.update_rate} Hz')
+
+    def left_cartesian_state_callback(self, msg):
+        if not self.left_initialized:
+            self.set_initial_pose_from_msg('left', msg)
+
+    def right_cartesian_state_callback(self, msg):
+        if not self.right_initialized:
+            self.set_initial_pose_from_msg('right', msg)
 
     def left_homing_fk_callback(self, msg):
         """Receive exact FK pose from controller after left arm homing."""
@@ -183,6 +202,11 @@ class CartesianKeyboardController(Node):
             self.get_logger().info(
                 f'Right arm initial pos: [{pos[0]:.4f}, {pos[1]:.4f}, {pos[2]:.4f}], '
                 f'orient: [{orient[0]:.4f}, {orient[1]:.4f}, {orient[2]:.4f}, {orient[3]:.4f}]')
+
+    def set_initial_pose_from_msg(self, arm, msg):
+        p = msg.pose.position
+        o = msg.pose.orientation
+        self.set_initial_pose(arm, [p.x, p.y, p.z], [o.x, o.y, o.z, o.w])
 
     @staticmethod
     def _quat_multiply(q1, q2):
@@ -265,7 +289,7 @@ class CartesianKeyboardController(Node):
     def _publish_pose(self, pub, pos, orient):
         msg = PoseStamped()
         msg.header.stamp = self.get_clock().now().to_msg()
-        msg.header.frame_id = 'world'
+        msg.header.frame_id = 'base_footprint'
         msg.pose.position.x = pos[0]
         msg.pose.position.y = pos[1]
         msg.pose.position.z = pos[2]
@@ -277,21 +301,38 @@ class CartesianKeyboardController(Node):
 
 def get_initial_ee_poses(node):
     """
-    Wait for joint states and compute initial EE poses using Pinocchio.
-    Falls back to hardcoded initial poses if Pinocchio is not available.
+    Prefer controller FK state so the keyboard target uses the exact same
+    end-effector frame as cartesian_position_controller. Falls back to
+    joint states and Pinocchio if the controller state is unavailable.
     """
-    # Wait for joint states
+    print("Waiting for Cartesian controller state ...")
+    timeout = 10.0
+    start = time.time()
+    while not (node.left_initialized and node.right_initialized):
+        rclpy.spin_once(node, timeout_sec=0.1)
+        if time.time() - start > timeout:
+            break
+
+    if node.left_initialized and node.right_initialized:
+        return
+
+    print(
+        "No Cartesian controller state received. Falling back to /joint_states; "
+        "make sure cartesian_position_controller is active if keys still do not move the robot.")
     print("Waiting for /joint_states ...")
     timeout = 10.0
     start = time.time()
     while not node.initial_joint_state_received:
         rclpy.spin_once(node, timeout_sec=0.1)
         if time.time() - start > timeout:
-            print("Timeout waiting for /joint_states. Using default initial poses.")
-            # Default poses from controller log
-            node.set_initial_pose('left',  [-0.2055, 0.0, 0.6702], [0.0, 0.0, 0.0, 1.0])
-            node.set_initial_pose('right', [ 0.2055, 0.0, 0.6702], [0.0, 0.0, 0.0, 1.0])
-            return
+            raise RuntimeError(
+                "Timeout waiting for /joint_states. Not sending hardcoded Cartesian "
+                "targets because they may be unreachable for the configured EE frame.")
+
+    if not HAS_PINOCCHIO:
+        raise RuntimeError(
+            "Python Pinocchio is not available and Cartesian controller state was not "
+            "received. Cannot compute a safe initial target pose.")
 
     if HAS_PINOCCHIO:
         try:
@@ -317,7 +358,10 @@ def get_initial_ee_poses(node):
             pinocchio.forwardKinematics(model, data, q)
             pinocchio.updateFramePlacements(model, data)
 
-            for frame_name, arm in [('left_link_7', 'left'), ('right_link_7', 'right')]:
+            for frame_name, arm in [
+                ('left_attachment_point', 'left'),
+                ('right_attachment_point', 'right'),
+            ]:
                 if model.existFrame(frame_name):
                     fid = model.getFrameId(frame_name)
                     pose = data.oMf[fid]
@@ -326,18 +370,11 @@ def get_initial_ee_poses(node):
                     orient = [float(quat.x), float(quat.y), float(quat.z), float(quat.w)]
                     node.set_initial_pose(arm, pos, orient)
                 else:
-                    print(f"Frame {frame_name} not found, using default")
-                    if arm == 'left':
-                        node.set_initial_pose('left', [-0.2055, 0.0, 0.6702], [0.0, 0.0, 0.0, 1.0])
-                    else:
-                        node.set_initial_pose('right', [0.2055, 0.0, 0.6702], [0.0, 0.0, 0.0, 1.0])
+                    raise RuntimeError(f"Frame {frame_name} not found in URDF")
+
             return
         except Exception as e:
-            print(f"Pinocchio FK failed: {e}. Using default poses.")
-
-    # Fallback: use logged initial poses
-    node.set_initial_pose('left',  [-0.2055, 0.0, 0.6702], [0.0, 0.0, 0.0, 1.0])
-    node.set_initial_pose('right', [ 0.2055, 0.0, 0.6702], [0.0, 0.0, 0.0, 1.0])
+            raise RuntimeError(f"Pinocchio FK failed: {e}") from e
 
 
 def print_status(node):
@@ -360,7 +397,7 @@ def keyboard_loop(node):
     print("\n" + "=" * 70)
     print("  Cartesian Keyboard Control")
     print("=" * 70)
-    print("  Position:  W/S: +/-X    A/D: +/-Y    Q/E: +/-Z")
+    print("  EE Pos:    W/S: +/-X    A/D: +/-Y    Q/E: +/-Z")
     print("  Rotation:  8/2: +/-Pitch  4/6: +/-Roll  7/9: +/-Yaw  (numpad)")
     print("  Arm:       Tab: cycle (Left/Right/Both)")
     print("  Other:     +/-: Step size    R: Joint homing    ESC: Exit")

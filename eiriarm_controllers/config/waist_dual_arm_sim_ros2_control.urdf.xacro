@@ -1,0 +1,51 @@
+<?xml version="1.0"?>
+<robot name="waist_dual_arm_robot" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:include filename="$(find wheel_arm_waist)/urdf/waist_dual_arm_robot.urdf.xacro"/>
+
+  <xacro:macro name="sim_mit_joint" params="name effort_max">
+    <joint name="${name}">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <command_interface name="effort">
+        <param name="min">-${effort_max}</param>
+        <param name="max">${effort_max}</param>
+      </command_interface>
+      <command_interface name="stiffness"/>
+      <command_interface name="damping"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+  </xacro:macro>
+
+  <ros2_control name="waist_dual_arm_sim_system" type="system">
+    <hardware>
+      <plugin>eiriarm_controllers/TopicBasedHardwareInterface</plugin>
+      <param name="joint_state_topic">/joint_states</param>
+      <param name="command_topic">/ctrl/command</param>
+      <param name="gains_topic">/ctrl/gains</param>
+      <param name="switch_hold_duration_sec">0.0</param>
+    </hardware>
+
+    <xacro:sim_mit_joint name="joint1" effort_max="1500.0"/>
+    <xacro:sim_mit_joint name="joint2" effort_max="1500.0"/>
+    <xacro:sim_mit_joint name="waist_pitch_joint" effort_max="400.0"/>
+    <xacro:sim_mit_joint name="waist_yaw_joint" effort_max="400.0"/>
+
+    <xacro:sim_mit_joint name="left_joint_0" effort_max="40.0"/>
+    <xacro:sim_mit_joint name="left_joint_1" effort_max="40.0"/>
+    <xacro:sim_mit_joint name="left_joint_2" effort_max="27.0"/>
+    <xacro:sim_mit_joint name="left_joint_3" effort_max="27.0"/>
+    <xacro:sim_mit_joint name="left_joint_4" effort_max="7.0"/>
+    <xacro:sim_mit_joint name="left_joint_5" effort_max="7.0"/>
+    <xacro:sim_mit_joint name="left_joint_6" effort_max="7.0"/>
+
+    <xacro:sim_mit_joint name="right_joint_0" effort_max="40.0"/>
+    <xacro:sim_mit_joint name="right_joint_1" effort_max="40.0"/>
+    <xacro:sim_mit_joint name="right_joint_2" effort_max="27.0"/>
+    <xacro:sim_mit_joint name="right_joint_3" effort_max="27.0"/>
+    <xacro:sim_mit_joint name="right_joint_4" effort_max="7.0"/>
+    <xacro:sim_mit_joint name="right_joint_5" effort_max="7.0"/>
+    <xacro:sim_mit_joint name="right_joint_6" effort_max="7.0"/>
+  </ros2_control>
+</robot>

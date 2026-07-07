@@ -3,6 +3,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 #include <Eigen/Dense>
 #include <pinocchio/multibody/model.hpp>
 #include <pinocchio/multibody/data.hpp>
@@ -10,6 +11,18 @@
 
 namespace eiriarm_dynamics
 {
+
+struct ArmAngleNullspaceDebug
+{
+  double e_phi = 0.0;
+  double r_now_raw_norm = 0.0;
+  double qdot_ee_norm = 0.0;
+  double qdot_phi_norm = 0.0;
+  double qdot_cmd_norm = 0.0;
+  double phi_now = 0.0;
+  double desired_phi = 0.0;
+  std::vector<double> qdot_null_active;
+};
 
 /**
  * @brief Pure algorithm class for robot dynamics computation using Pinocchio
@@ -159,6 +172,24 @@ public:
     double dt = 1.0);
 
   /**
+   * @brief Solve inverse kinematics while allowing motion only on active joints.
+   *
+   * This is used by arm controllers mounted on a larger kinematic tree: upstream
+   * joints (waist/torso) are part of FK, but the arm IK must not "solve" with
+   * joints that the arm controller does not command.
+   */
+  bool solveIKActiveJoints(
+    int frame_id,
+    const pinocchio::SE3& target_pose,
+    const std::vector<int>& active_idx_v,
+    const Eigen::VectorXd& q_init,
+    Eigen::VectorXd& q_result,
+    int max_iter = 100,
+    double eps = 1e-4,
+    double damping = 1e-3,
+    double dt = 1.0);
+
+  /**
    * @brief Solve position-only IK (ignores orientation)
    * @param frame_id Target frame index
    * @param target_position Desired 3D position in world frame
@@ -179,6 +210,34 @@ public:
     double eps = 1e-4,
     double damping = 1e-3,
     double dt = 1.0);
+
+  /**
+   * @brief Solve EE IK with an optional scalar arm-angle term projected through EE nullspace.
+   *
+   * The EE 6D pose is still the primary task. The arm-angle term is computed
+   * from the current elbow direction around the shoulder-wrist axis and is
+   * projected by N_ee = I - J_ee^+ J_ee before integration.
+   */
+  bool solveIKWithArmAngleNullspace(
+    int ee_frame_id,
+    const pinocchio::SE3& target_pose,
+    int shoulder_frame_id,
+    int elbow_frame_id,
+    const Eigen::Vector3d& wrist_target,
+    const Eigen::Vector3d& reference_elbow_direction,
+    double desired_arm_angle,
+    const std::vector<int>& active_idx_v,
+    const Eigen::VectorXd& q_init,
+    Eigen::VectorXd& q_result,
+    int max_iter = 100,
+    double eps = 1e-4,
+    double damping_ee = 1e-3,
+    double dt = 1.0,
+    double k_phi = 1.0,
+    double damping_phi = 1e-2,
+    double max_qdot_phi = 0.5,
+    double max_qdot_total = 0.0,
+    ArmAngleNullspaceDebug* debug = nullptr);
 
   /**
    * @brief Apply null-space motion to a joint configuration without affecting EE pose.

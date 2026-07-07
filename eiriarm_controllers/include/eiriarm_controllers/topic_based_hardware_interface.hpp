@@ -57,6 +57,14 @@ public:
    */
   std::vector<hardware_interface::CommandInterface> export_command_interfaces() override;
 
+  hardware_interface::return_type prepare_command_mode_switch(
+    const std::vector<std::string> & start_interfaces,
+    const std::vector<std::string> & stop_interfaces) override;
+
+  hardware_interface::return_type perform_command_mode_switch(
+    const std::vector<std::string> & start_interfaces,
+    const std::vector<std::string> & stop_interfaces) override;
+
   /**
    * @brief Activate the hardware interface
    */
@@ -109,6 +117,20 @@ private:
   std::vector<double> joint_effort_commands_;
   std::vector<double> joint_stiffness_;
   std::vector<double> joint_damping_;
+
+  // During ros2_control controller switches, stopping controllers may write
+  // zero kp/kd before the starting controller's first update reaches the topic
+  // bridge. Holding the last stable command for a short window avoids a
+  // simulator-only gravity drop in that gap.
+  std::vector<double> hold_position_commands_;
+  std::vector<double> hold_velocity_commands_;
+  std::vector<double> hold_effort_commands_;
+  std::vector<double> hold_stiffness_;
+  std::vector<double> hold_damping_;
+  rclcpp::Time switch_hold_until_;
+  double switch_hold_duration_sec_ = 0.0;
+  bool switch_hold_pending_ = false;
+  bool switch_hold_active_ = false;
 
   // Map joint names to indices for fast lookup
   std::map<std::string, size_t> joint_name_to_index_;

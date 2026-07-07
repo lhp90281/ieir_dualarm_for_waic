@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""go_home.py -- ramp the arm(s) to q=0 over N seconds, then restore gravity comp.
+"""go_home.py -- ramp the arm(s) to a named joint pose over N seconds.
 
 Sequence:
     1. Read the position controller's `joints` parameter so we know which
@@ -8,9 +8,9 @@ Sequence:
        gravity_compensation_controller active; deactivate cartesian only if
        it is currently active. If the position controller was already
        active, no switch request is sent for it.
-    3. Publish a 1-point JointTrajectory with positions all zero and
+    3. Publish a 1-point JointTrajectory with target positions and
        time_from_start = --duration. The controller's pre-roll segment
-       linearly interpolates from hold_pos_ to zero over that window.
+       linearly interpolates from hold_pos_ to the target over that window.
     4. Sleep --duration (+ small margin) so the ramp completes.
     5. If requested, deactivate joint_position_controller only if this
        script activated it; gravity compensation remains active throughout.
@@ -22,8 +22,11 @@ Cleanup guarantees:
       another trajectory after the ramp without re-switching.
 
 Examples:
-    # default: 5s ramp, restore gravity comp
+    # default: 5s ramp to q=0, restore gravity comp
     ros2 run eiriarm_controllers go_home
+
+    # avoid the straight-arm singularity: left/right_joint_3 = -1.5708
+    ros2 run eiriarm_controllers go_home --pose readypose
 
     # slow 8s ramp; leave joint_position_controller active for the next
     # ros2 topic pub / teach_replay you intend to run
@@ -157,14 +160,24 @@ def switch_controllers(node, activate=None, deactivate=None, strict=True):
     return True
 
 
-def build_zero_trajectory(joints, duration_sec):
-    """1-point JointTrajectory: q_target = 0 reached over `duration_sec`."""
+def target_position_for_joint(joint_name, pose_name):
+    if pose_name == 'zero':
+        return 0.0
+    if pose_name == 'readypose':
+        if joint_name in ('left_joint_3', 'right_joint_3'):
+            return -1.5708
+        return 0.0
+    raise ValueError(f"unknown pose '{pose_name}'")
+
+
+def build_target_trajectory(joints, duration_sec, pose_name):
+    """1-point JointTrajectory for a named joint pose."""
     traj = JointTrajectory()
     traj.joint_names = list(joints)
     traj.header.stamp.sec = 0
     traj.header.stamp.nanosec = 0
     pt = JointTrajectoryPoint()
-    pt.positions = [0.0] * len(joints)
+    pt.positions = [target_position_for_joint(j, pose_name) for j in joints]
     sec = int(duration_sec)
     nsec = int(round((duration_sec - sec) * 1e9))
     if nsec >= 1_000_000_000:
@@ -175,12 +188,20 @@ def build_zero_trajectory(joints, duration_sec):
     return traj
 
 
+def build_zero_trajectory(joints, duration_sec):
+    """Backward-compatible helper: q_target = 0 reached over `duration_sec`."""
+    return build_target_trajectory(joints, duration_sec, 'zero')
+
+
 def main():
     p = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--duration', type=float, default=5.0,
-                   help='ramp seconds from current pose to q=0 (default 5.0)')
+                   help='ramp seconds from current pose to target pose (default 5.0)')
+    p.add_argument('--pose', choices=('zero', 'readypose'), default='zero',
+                   help='target pose: zero -> all joints 0; readypose -> '
+                        'left/right_joint_3=-1.5708, all other joints 0')
     p.add_argument('--position-controller', default='joint_position_controller',
                    help='controller to drive the ramp '
                         '(default joint_position_controller)')
@@ -232,9 +253,10 @@ def main():
                     "is it loaded? Otherwise pass --joints explicitly.")
                 return 1
         node.get_logger().info(
-            f"target: {len(joints)} joint(s) -> 0 over {args.duration:.2f}s")
+            f"target: {len(joints)} joint(s) -> {args.pose} over {args.duration:.2f}s")
         for j in joints:
-            node.get_logger().info(f"  - {j}")
+            node.get_logger().info(
+                f"  - {j}: {target_position_for_joint(j, args.pose):+.4f}")
 
         # ---- switch to position controller -----------------------------
         activate, deactivate, position_was_active = build_switch_plan(
@@ -259,7 +281,7 @@ def main():
             return 1
         switched_to_position = not position_was_active
 
-        # ---- publish q=0 trajectory ------------------------------------
+        # ---- publish target trajectory ---------------------------------
         pub = node.create_publisher(
             JointTrajectory, args.command_topic,
             QoSProfile(depth=1,
@@ -279,10 +301,10 @@ def main():
                 f"{args.position_controller}")
             return 1
 
-        traj = build_zero_trajectory(joints, args.duration)
+        traj = build_target_trajectory(joints, args.duration, args.pose)
         pub.publish(traj)
         node.get_logger().info(
-            f"published q=0 trajectory; waiting {args.duration:.2f}s ...")
+            f"published {args.pose} trajectory; waiting {args.duration:.2f}s ...")
 
         # ---- wait for ramp completion ----------------------------------
         end_t = time.time() + args.duration + 0.3
@@ -298,7 +320,7 @@ def main():
                 "interrupted; restoring gravity comp (arm holds wherever it is)")
             rc = 130  # conventional Ctrl-C exit code
         else:
-            node.get_logger().info("ramp complete; q ~= 0")
+            node.get_logger().info(f"ramp complete; pose ~= {args.pose}")
     finally:
         # ---- restore back to teach mode (gravity stays active) ----------
         # Gravity compensation is already active in the default bringup

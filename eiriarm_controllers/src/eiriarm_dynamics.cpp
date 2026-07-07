@@ -6,10 +6,120 @@
 #include <pinocchio/algorithm/frames.hpp>
 #include <pinocchio/algorithm/jacobian.hpp>
 #include <pinocchio/spatial/explog.hpp>
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace eiriarm_dynamics
 {
+
+namespace
+{
+
+constexpr double kArmAngleEps = 1e-8;
+
+double clampNorm(Eigen::VectorXd& v, double max_norm)
+{
+  const double norm = v.norm();
+  if (max_norm > 0.0 && norm > max_norm && norm > 1e-12) {
+    v *= max_norm / norm;
+    return max_norm;
+  }
+  return norm;
+}
+
+double wrapAngle(double angle)
+{
+  while (angle > M_PI) {
+    angle -= 2.0 * M_PI;
+  }
+  while (angle < -M_PI) {
+    angle += 2.0 * M_PI;
+  }
+  return angle;
+}
+
+bool normalized(const Eigen::Vector3d& v, Eigen::Vector3d& out, double eps = kArmAngleEps)
+{
+  const double n = v.norm();
+  if (n < eps || !std::isfinite(n)) {
+    out.setZero();
+    return false;
+  }
+  out = v / n;
+  return true;
+}
+
+Eigen::Vector3d projectPerp(const Eigen::Vector3d& v, const Eigen::Vector3d& axis)
+{
+  return v - v.dot(axis) * axis;
+}
+
+double signedAngle(const Eigen::Vector3d& from,
+                   const Eigen::Vector3d& to,
+                   const Eigen::Vector3d& axis)
+{
+  return std::atan2(axis.dot(from.cross(to)), from.dot(to));
+}
+
+bool computeArmAngleForQ(
+  const pinocchio::Model& model,
+  pinocchio::Data& data,
+  const Eigen::VectorXd& q,
+  pinocchio::FrameIndex shoulder_fid,
+  pinocchio::FrameIndex elbow_fid,
+  const Eigen::Vector3d& wrist_target,
+  const Eigen::Vector3d& reference_elbow_direction,
+  double& phi,
+  double* r_now_raw_norm)
+{
+  Eigen::Vector3d reference;
+  if (!normalized(reference_elbow_direction, reference)) {
+    phi = 0.0;
+    if (r_now_raw_norm) {
+      *r_now_raw_norm = 0.0;
+    }
+    return false;
+  }
+
+  pinocchio::forwardKinematics(model, data, q);
+  pinocchio::updateFramePlacement(model, data, shoulder_fid);
+  pinocchio::updateFramePlacement(model, data, elbow_fid);
+
+  const Eigen::Vector3d shoulder = data.oMf[shoulder_fid].translation();
+  const Eigen::Vector3d elbow = data.oMf[elbow_fid].translation();
+
+  Eigen::Vector3d axis;
+  if (!normalized(wrist_target - shoulder, axis)) {
+    phi = 0.0;
+    if (r_now_raw_norm) {
+      *r_now_raw_norm = 0.0;
+    }
+    return false;
+  }
+
+  const Eigen::Vector3d r_now_raw = projectPerp(elbow - shoulder, axis);
+  if (r_now_raw_norm) {
+    *r_now_raw_norm = r_now_raw.norm();
+  }
+
+  Eigen::Vector3d r_now;
+  if (!normalized(r_now_raw, r_now)) {
+    phi = 0.0;
+    return false;
+  }
+
+  Eigen::Vector3d reference_projected;
+  if (!normalized(projectPerp(reference, axis), reference_projected)) {
+    phi = 0.0;
+    return false;
+  }
+
+  phi = signedAngle(reference_projected, r_now, axis);
+  return std::isfinite(phi);
+}
+
+}  // namespace
 
 bool EiriarmDynamics::initFromURDF(const std::string& urdf_string)
 {
@@ -269,6 +379,93 @@ bool EiriarmDynamics::solveIK(
   return false;
 }
 
+bool EiriarmDynamics::solveIKActiveJoints(
+  int frame_id,
+  const pinocchio::SE3& target_pose,
+  const std::vector<int>& active_idx_v,
+  const Eigen::VectorXd& q_init,
+  Eigen::VectorXd& q_result,
+  int max_iter,
+  double eps,
+  double damping,
+  double dt)
+{
+  if (!initialized_) {
+    throw std::runtime_error("EiriarmDynamics not initialized");
+  }
+
+  if (frame_id < 0 || frame_id >= static_cast<int>(model_.nframes)) {
+    throw std::runtime_error("Invalid frame_id for active-joint IK");
+  }
+
+  if (q_init.size() != model_.nq) {
+    throw std::runtime_error("q_init size mismatch");
+  }
+
+  std::vector<bool> active_mask(static_cast<size_t>(model_.nv), false);
+  for (const int idx : active_idx_v) {
+    if (idx >= 0 && idx < model_.nv) {
+      active_mask[static_cast<size_t>(idx)] = true;
+    }
+  }
+  if (std::none_of(active_mask.begin(), active_mask.end(), [](bool active) { return active; })) {
+    throw std::runtime_error("No active joints for active-joint IK");
+  }
+
+  q_result = q_init;
+  const pinocchio::FrameIndex fid = static_cast<pinocchio::FrameIndex>(frame_id);
+  Eigen::MatrixXd J(6, model_.nv);
+  Eigen::MatrixXd J_active(6, model_.nv);
+
+  for (int iter = 0; iter < max_iter; ++iter) {
+    pinocchio::forwardKinematics(model_, *data_, q_result);
+    pinocchio::updateFramePlacement(model_, *data_, fid);
+
+    const pinocchio::SE3 iMd = data_->oMf[fid].actInv(target_pose);
+    const Eigen::Matrix<double, 6, 1> err = pinocchio::log6(iMd).toVector();
+    if (err.norm() < eps) {
+      return true;
+    }
+
+    J.setZero();
+    pinocchio::computeFrameJacobian(
+      model_, *data_, q_result, fid, pinocchio::LOCAL, J);
+
+    J_active = J;
+    for (int col = 0; col < model_.nv; ++col) {
+      if (!active_mask[static_cast<size_t>(col)]) {
+        J_active.col(col).setZero();
+      }
+    }
+
+    Eigen::MatrixXd JJt = J_active * J_active.transpose();
+    JJt.diagonal().array() += damping * damping;
+    const Eigen::VectorXd dq =
+      J_active.transpose() * JJt.ldlt().solve(err);
+
+    q_result = pinocchio::integrate(model_, q_result, dt * dq);
+
+    // The current fixed-base arm/waist models are all 1-DoF joints, so nq==nv.
+    // Freeze non-active joints explicitly to avoid tiny numerical drift.
+    if (model_.nq == model_.nv) {
+      for (int i = 0; i < model_.nq; ++i) {
+        if (!active_mask[static_cast<size_t>(i)]) {
+          q_result[i] = q_init[i];
+        }
+      }
+    }
+
+    for (int i = 0; i < model_.nq; ++i) {
+      if (model_.lowerPositionLimit[i] < model_.upperPositionLimit[i]) {
+        q_result[i] = std::max(model_.lowerPositionLimit[i],
+                               std::min(q_result[i], model_.upperPositionLimit[i]));
+      }
+    }
+  }
+
+  return false;
+}
+
 bool EiriarmDynamics::solveIKPosition(
   int frame_id,
   const Eigen::Vector3d& target_position,
@@ -338,6 +535,184 @@ bool EiriarmDynamics::solveIKPosition(
   
   // Did not converge, but return best result
   return false;
+}
+
+bool EiriarmDynamics::solveIKWithArmAngleNullspace(
+  int ee_frame_id,
+  const pinocchio::SE3& target_pose,
+  int shoulder_frame_id,
+  int elbow_frame_id,
+  const Eigen::Vector3d& wrist_target,
+  const Eigen::Vector3d& reference_elbow_direction,
+  double desired_arm_angle,
+  const std::vector<int>& active_idx_v,
+  const Eigen::VectorXd& q_init,
+  Eigen::VectorXd& q_result,
+  int max_iter,
+  double eps,
+  double damping_ee,
+  double dt,
+  double k_phi,
+  double damping_phi,
+  double max_qdot_phi,
+  double max_qdot_total,
+  ArmAngleNullspaceDebug* debug)
+{
+  if (!initialized_) {
+    throw std::runtime_error("EiriarmDynamics not initialized");
+  }
+  if (ee_frame_id < 0 || ee_frame_id >= static_cast<int>(model_.nframes) ||
+      shoulder_frame_id < 0 || shoulder_frame_id >= static_cast<int>(model_.nframes) ||
+      elbow_frame_id < 0 || elbow_frame_id >= static_cast<int>(model_.nframes)) {
+    throw std::runtime_error("Invalid frame_id for arm-angle nullspace IK");
+  }
+  if (q_init.size() != model_.nq) {
+    throw std::runtime_error("q_init size mismatch");
+  }
+
+  std::vector<int> active;
+  active.reserve(active_idx_v.size());
+  std::vector<bool> active_mask(static_cast<size_t>(model_.nv), false);
+  for (const int idx : active_idx_v) {
+    if (idx >= 0 && idx < model_.nv && !active_mask[static_cast<size_t>(idx)]) {
+      active.push_back(idx);
+      active_mask[static_cast<size_t>(idx)] = true;
+    }
+  }
+  if (active.empty()) {
+    throw std::runtime_error("No active joints for arm-angle nullspace IK");
+  }
+
+  q_result = q_init;
+  const pinocchio::FrameIndex ee_fid = static_cast<pinocchio::FrameIndex>(ee_frame_id);
+  const pinocchio::FrameIndex shoulder_fid =
+    static_cast<pinocchio::FrameIndex>(shoulder_frame_id);
+  const pinocchio::FrameIndex elbow_fid =
+    static_cast<pinocchio::FrameIndex>(elbow_frame_id);
+
+  Eigen::MatrixXd J(6, model_.nv);
+  Eigen::MatrixXd J_active(6, model_.nv);
+  bool ee_converged = false;
+
+  for (int iter = 0; iter < max_iter; ++iter) {
+    pinocchio::forwardKinematics(model_, *data_, q_result);
+    pinocchio::updateFramePlacement(model_, *data_, ee_fid);
+
+    const pinocchio::SE3 iMd = data_->oMf[ee_fid].actInv(target_pose);
+    const Eigen::Matrix<double, 6, 1> err = pinocchio::log6(iMd).toVector();
+    if (err.norm() < eps) {
+      ee_converged = true;
+    }
+
+    J.setZero();
+    pinocchio::computeFrameJacobian(
+      model_, *data_, q_result, ee_fid, pinocchio::LOCAL, J);
+    J_active = J;
+    for (int col = 0; col < model_.nv; ++col) {
+      if (!active_mask[static_cast<size_t>(col)]) {
+        J_active.col(col).setZero();
+      }
+    }
+
+    Eigen::MatrixXd JJt = J_active * J_active.transpose();
+    JJt.diagonal().array() += damping_ee * damping_ee;
+    Eigen::MatrixXd J_pinv =
+      J_active.transpose() * JJt.ldlt().solve(Eigen::MatrixXd::Identity(6, 6));
+
+    Eigen::VectorXd qdot_ee = J_pinv * err;
+    Eigen::MatrixXd N =
+      Eigen::MatrixXd::Identity(model_.nv, model_.nv) - J_pinv * J_active;
+
+    double phi_now = 0.0;
+    double e_phi = 0.0;
+    double r_now_raw_norm = 0.0;
+    const bool have_phi = computeArmAngleForQ(
+      model_, *data_, q_result, shoulder_fid, elbow_fid, wrist_target,
+      reference_elbow_direction, phi_now, &r_now_raw_norm);
+    if (have_phi) {
+      e_phi = wrapAngle(phi_now - desired_arm_angle);
+    }
+
+    Eigen::VectorXd qdot_phi = Eigen::VectorXd::Zero(model_.nv);
+    if (have_phi && std::abs(k_phi) > 1e-12) {
+      Eigen::MatrixXd J_phi = Eigen::MatrixXd::Zero(1, model_.nv);
+      const double fd_eps = 1e-5;
+      for (const int idx : active) {
+        Eigen::VectorXd dv = Eigen::VectorXd::Zero(model_.nv);
+        dv[idx] = fd_eps;
+        const Eigen::VectorXd q_plus = pinocchio::integrate(model_, q_result, dv);
+        const Eigen::VectorXd q_minus = pinocchio::integrate(model_, q_result, -dv);
+
+        double phi_plus = 0.0;
+        double phi_minus = 0.0;
+        if (computeArmAngleForQ(
+              model_, *data_, q_plus, shoulder_fid, elbow_fid, wrist_target,
+              reference_elbow_direction, phi_plus, nullptr) &&
+            computeArmAngleForQ(
+              model_, *data_, q_minus, shoulder_fid, elbow_fid, wrist_target,
+              reference_elbow_direction, phi_minus, nullptr))
+        {
+          const double e_plus = wrapAngle(phi_plus - desired_arm_angle);
+          const double e_minus = wrapAngle(phi_minus - desired_arm_angle);
+          J_phi(0, idx) = wrapAngle(e_plus - e_minus) / (2.0 * fd_eps);
+        }
+      }
+
+      const double denom =
+        (J_phi * J_phi.transpose())(0, 0) + damping_phi * damping_phi;
+      if (denom > 1e-12 && std::isfinite(denom)) {
+        // J_phi is the derivative of the scalar error. Use the negative
+        // gradient direction so positive k_phi reduces the signed error.
+        qdot_phi = -J_phi.transpose() * ((k_phi * e_phi) / denom);
+        for (int col = 0; col < model_.nv; ++col) {
+          if (!active_mask[static_cast<size_t>(col)]) {
+            qdot_phi[col] = 0.0;
+          }
+        }
+        clampNorm(qdot_phi, max_qdot_phi);
+      }
+    }
+
+    Eigen::VectorXd qdot_null = N * qdot_phi;
+    clampNorm(qdot_null, max_qdot_phi);
+    Eigen::VectorXd qdot_cmd = qdot_ee + qdot_null;
+    for (int col = 0; col < model_.nv; ++col) {
+      if (!active_mask[static_cast<size_t>(col)]) {
+        qdot_cmd[col] = 0.0;
+      }
+    }
+    clampNorm(qdot_cmd, max_qdot_total);
+
+    if (debug) {
+      debug->e_phi = e_phi;
+      debug->r_now_raw_norm = r_now_raw_norm;
+      debug->qdot_ee_norm = qdot_ee.norm();
+      debug->qdot_phi_norm = qdot_phi.norm();
+      debug->qdot_cmd_norm = qdot_cmd.norm();
+      debug->phi_now = phi_now;
+      debug->desired_phi = desired_arm_angle;
+      debug->qdot_null_active.clear();
+      debug->qdot_null_active.reserve(active.size());
+      for (const int idx : active) {
+        debug->qdot_null_active.push_back(qdot_null[idx]);
+      }
+    }
+
+    if (ee_converged && qdot_cmd.norm() < eps) {
+      return true;
+    }
+
+    q_result = pinocchio::integrate(model_, q_result, dt * qdot_cmd);
+
+    for (int i = 0; i < model_.nq; ++i) {
+      if (model_.lowerPositionLimit[i] < model_.upperPositionLimit[i]) {
+        q_result[i] = std::max(model_.lowerPositionLimit[i],
+                               std::min(q_result[i], model_.upperPositionLimit[i]));
+      }
+    }
+  }
+
+  return ee_converged && q_result.allFinite();
 }
 
 Eigen::VectorXd EiriarmDynamics::applyNullSpaceMotion(

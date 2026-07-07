@@ -26,6 +26,7 @@
 
   <!-- Trajectory messages for joint_position_controller -->
   <depend>trajectory_msgs</depend>
+  <exec_depend>builtin_interfaces</exec_depend>
   
   <!-- Dynamics computation -->
   <depend>pinocchio</depend>

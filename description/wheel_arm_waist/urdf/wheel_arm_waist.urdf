@@ -1,0 +1,216 @@
+<?xml version="1.0"?>
+<robot name="wheel_arm_waist">
+
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="wheel_arm_waist/meshes/base_link.STL" />
+      </geometry>
+      <material>
+        <color rgba="0.89803922 0.91764706 0.92941176 1.00000000"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="wheel_arm_waist/meshes/base_link.STL" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.0048169 -0.0050049 0.0274713" rpy="0 0 0" />
+      <mass value="2.1854104" />
+      <inertia ixx="0.0064475" ixy="0" ixz="-0.0000006" iyy="0.0043678" iyz="0.0000002" izz="0.0093478" />
+    </inertial>
+  </link>
+
+  <link name="link1">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="wheel_arm_waist/meshes/link1.STL" />
+      </geometry>
+      <material>
+        <color rgba="0.89803922 0.91764706 0.92941176 0.25000000"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="wheel_arm_waist/meshes/link1.STL" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.2527979 -0.0036542 0.0164405" rpy="0 0 0" />
+      <mass value="4.0838311" />
+      <inertia ixx="0.0124773" ixy="-0.0000083" ixz="-0.0002858" iyy="0.0155094" iyz="0.0000085" izz="0.0177917" />
+    </inertial>
+  </link>
+
+  <link name="link2">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="wheel_arm_waist/meshes/link2.STL" />
+      </geometry>
+      <material>
+        <color rgba="0.89803922 0.91764706 0.92941176 0.25000000"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="wheel_arm_waist/meshes/link2.STL" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.2041977 0.0038508 0.0639248" rpy="0 0 0" />
+      <mass value="3.2945943" />
+      <inertia ixx="0.012829" ixy="-0.0000033" ixz="0.0006205" iyy="0.0171059" iyz="-0.0000177" izz="0.0184366" />
+    </inertial>
+  </link>
+
+  <link name="waist_pitch_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="wheel_arm_waist/meshes/waist_pitch_link.STL" />
+      </geometry>
+      <material>
+        <color rgba="0.79215686 0.81960784 0.93333333 1.00000000"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="wheel_arm_waist/meshes/waist_pitch_link.STL" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.0179541 0.0080932 0" rpy="0 0 0" />
+      <mass value="0.8198544" />
+      <inertia ixx="0.0010637" ixy="0.0000016" ixz="0.0000002" iyy="0.0008371" iyz="0" izz="0.0008467" />
+    </inertial>
+  </link>
+
+  <link name="torso_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="-3.1415926 0 0" />
+      <geometry>
+        <mesh filename="wheel_arm_waist/meshes/torso_link.STL" />
+      </geometry>
+      <material>
+        <color rgba="0.89803922 0.91764706 0.92941176 1.00000000"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="-3.1415926 0 0" />
+      <geometry>
+        <mesh filename="wheel_arm_waist/meshes/torso_link.STL" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.0002993 0 -0.1356369" rpy="0 0 0" />
+      <mass value="3.2075016" />
+      <inertia ixx="0.0143202" ixy="0.0000002" ixz="0.0000959" iyy="0.0147259" iyz="0" izz="0.0088307" />
+    </inertial>
+  </link>
+
+  <link name="left_attachment_point">
+    <visual>
+      <origin xyz="0 0 0" rpy="-3.1415926 0 0" />
+      <geometry>
+        <mesh filename="wheel_arm_waist/meshes/left_attachment_point.STL" />
+      </geometry>
+      <material>
+        <color rgba="1.00000000 1.00000000 1.00000000 1.00000000"/>
+      </material>
+    </visual>
+  </link>
+
+  <link name="right_attachment_point">
+    <visual>
+      <origin xyz="0 0 0" rpy="-3.1415926 0 0" />
+      <geometry>
+        <mesh filename="wheel_arm_waist/meshes/right_attachment_point.STL" />
+      </geometry>
+      <material>
+        <color rgba="1.00000000 1.00000000 1.00000000 1.00000000"/>
+      </material>
+    </visual>
+  </link>
+
+  <link name="torso_middle_point">
+    <visual>
+      <origin xyz="0 0 0" rpy="-3.1415926 0 0" />
+      <geometry>
+        <mesh filename="wheel_arm_waist/meshes/torso_middle_point.STL" />
+      </geometry>
+      <material>
+        <color rgba="1.00000000 1.00000000 1.00000000 1.00000000"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="wheel_arm_waist/meshes/torso_middle_point.STL" />
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="-0.2637931 0.0011767 -0.1432936" rpy="0 0 0" />
+      <mass value="70.7547726" />
+      <inertia ixx="4.8063299" ixy="-0.0011234" ixz="-0.0541671" iyy="4.777597" iyz="-0.0050823" izz="4.4154276" />
+    </inertial>
+  </link>
+
+  <joint name="joint1" type="revolute">
+    <parent link="base_link" />
+    <child link="link1" />
+    <origin xyz="0.0084709 0 0.057" rpy="0 0 0" />
+    <axis xyz="0 1 0" />
+    <limit lower="0" upper="2.0944" effort="1500" velocity="2.8" />
+  </joint>
+
+  <joint name="joint2" type="revolute">
+    <parent link="link1" />
+    <child link="link2" />
+    <origin xyz="-0.41 0 0.06" rpy="0 0 0" />
+    <axis xyz="0 -1 0" />
+    <limit lower="0" upper="2.0944" effort="1500" velocity="2.8" />
+  </joint>
+
+  <joint name="waist_pitch_joint" type="revolute">
+    <parent link="link2" />
+    <child link="waist_pitch_link" />
+    <origin xyz="0.4085 0 0.19" rpy="0 0 0" />
+    <axis xyz="0 1 0" />
+    <limit lower="0" upper="3.926991" effort="400" velocity="2.8" />
+  </joint>
+
+  <joint name="waist_yaw_joint" type="revolute">
+    <parent link="waist_pitch_link" />
+    <child link="torso_link" />
+    <origin xyz="-0.055 -0.0001 0" rpy="3.1416 -1.5708 0" />
+    <axis xyz="0 0 1" />
+    <limit lower="-1.5708" upper="1.5708" effort="400" velocity="2.8" />
+  </joint>
+
+  <joint name="left_attachment_joint" type="fixed">
+    <parent link="torso_link" />
+    <child link="left_attachment_point" />
+    <origin xyz="0 -0.075 -0.2565" rpy="-3.1415926 0 0" />
+  </joint>
+
+  <joint name="right_attachment_joint" type="fixed">
+    <parent link="torso_link" />
+    <child link="right_attachment_point" />
+    <origin xyz="0 0.075 -0.2565" rpy="-3.1415926 0 0" />
+  </joint>
+
+  <joint name="torso_middle_joint" type="fixed">
+    <parent link="torso_link" />
+    <child link="torso_middle_point" />
+    <origin xyz="0 0 -0.2565" rpy="-3.1415926 0 0" />
+  </joint>
+
+</robot>

@@ -22,6 +22,7 @@ from launch_ros.substitutions import FindPackageShare
 
 
 _VALID_HARDWARE = ('real', 'sim')
+_VALID_MODELS = ('dual_arm', 'waist_dual_arm')
 _VALID_CONTROLLER_TYPES = (
     'gravity_compensation',
     'joint_position',
@@ -60,20 +61,33 @@ def _sim_launch(context, controller_type: str):
     if arms != 'dual':
         raise RuntimeError(
             f"hardware:=sim currently supports arms:=dual only; got arms:={arms!r}")
+    model = LaunchConfiguration('model').perform(context).strip().lower()
+    if model not in _VALID_MODELS:
+        raise RuntimeError(f"model must be one of {_VALID_MODELS}; got {model!r}")
 
     enable_gripper = LaunchConfiguration('enable_gripper').perform(context).lower() == 'true'
     top_controller = _sim_top_controller(controller_type)
 
     pkg_eiriarm = FindPackageShare('eiriarm_controllers')
+    xacro_name = (
+        'waist_dual_arm_sim_ros2_control.urdf.xacro'
+        if model == 'waist_dual_arm'
+        else 'dual_arm_sim_ros2_control.urdf.xacro'
+    )
     xacro_file = PathJoinSubstitution([
         pkg_eiriarm,
         'config',
-        'dual_arm_sim_ros2_control.urdf.xacro',
+        xacro_name,
     ])
     sim_controllers_yaml = PathJoinSubstitution([
         pkg_eiriarm,
         'config',
         'dual_arm_sim_controllers.yaml',
+    ])
+    waist_controllers_yaml = PathJoinSubstitution([
+        pkg_eiriarm,
+        'config',
+        'waist_sim_controllers.yaml',
     ])
 
     robot_description = {
@@ -97,6 +111,7 @@ def _sim_launch(context, controller_type: str):
         parameters=[
             robot_description,
             sim_controllers_yaml,
+            *([waist_controllers_yaml] if model == 'waist_dual_arm' else []),
         ],
         output='screen',
         remappings=[
@@ -130,6 +145,16 @@ def _sim_launch(context, controller_type: str):
             output='screen',
         ),
     ]
+
+    if model == 'waist_dual_arm':
+        nodes_to_start.append(
+            Node(
+                package='controller_manager',
+                executable='spawner',
+                arguments=['waist_position_controller', '-c', '/controller_manager'],
+                output='screen',
+            )
+        )
 
     if top_controller == 'cartesian_position_controller':
         nodes_to_start.append(
@@ -202,6 +227,12 @@ def generate_launch_description():
             default_value='real',
             description='Control target: real hardware or MuJoCo simulation',
             choices=list(_VALID_HARDWARE),
+        ),
+        DeclareLaunchArgument(
+            'model',
+            default_value='dual_arm',
+            description='Simulation robot model',
+            choices=list(_VALID_MODELS),
         ),
         DeclareLaunchArgument(
             'arms',

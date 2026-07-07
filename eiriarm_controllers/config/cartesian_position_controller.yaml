@@ -29,3 +29,28 @@ cartesian_position_controller:
 
     # Motion smoothing: max joint speed for interpolation (rad/s)
     position_interpolation_speed: 2.0
+
+    # Near-singularity guard. It warns near thresholds and blocks only commands
+    # that move further into the singular direction, so retreat is still allowed.
+    singularity_detection_enabled: true
+    singularity_protection_enabled: true
+    arm_straight_min_bend_angle: 0.20
+    ik_min_singular_value: 1.0e-3
+
+    # Optional scalar arm-angle nullspace control. Disabled by default so
+    # ordinary Cartesian IK remains unchanged.
+    enable_arm_angle_control: false
+    k_phi: 1.0
+    phi_filter_alpha: 0.1
+    tracker_scale: 1.0
+    damping_ee: 1.0e-3
+    damping_phi: 1.0e-2
+    max_qdot_phi: 0.5
+    max_qdot_total: 0.0
+    arm_angle_min_axis_norm: 1.0e-4
+    left_shoulder_frame: "left_link_1"
+    right_shoulder_frame: "right_link_1"
+    left_elbow_frame: "left_link_4"
+    right_elbow_frame: "right_link_4"
+    left_wrist_frame: "left_link_6"
+    right_wrist_frame: "right_link_6"

@@ -93,6 +93,7 @@ private:
 
   // Parameters
   std::vector<std::string> joint_names_;
+  std::vector<std::string> state_joint_names_;
   std::map<std::string, JointGains> joint_gains_;
   double max_effort_ = 50.0;
   double velocity_filter_alpha_ = 0.99;
@@ -106,6 +107,7 @@ private:
   // idx_v cache aligned with joint_names_ to avoid scanning the Pinocchio
   // model on every update() iteration.
   std::vector<int> joint_idx_v_;
+  std::vector<int> state_joint_idx_v_;
 
   // Friction compensation (optional, off by default)
   bool friction_enabled_ = false;

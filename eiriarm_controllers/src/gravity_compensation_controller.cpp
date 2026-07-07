@@ -3,6 +3,7 @@
 #include <cmath>
 #include <fstream>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -37,8 +38,9 @@ GravityCompensationController::state_interface_configuration() const
   controller_interface::InterfaceConfiguration config;
   config.type = controller_interface::interface_configuration_type::INDIVIDUAL;
 
-  // Request position and velocity state interfaces for all joints
-  for (const auto & joint_name : joint_names_) {
+  // Request position and velocity state interfaces for commanded joints plus
+  // optional state-only kinematic joints (e.g. a position-controlled waist).
+  for (const auto & joint_name : state_joint_names_) {
     config.names.push_back(joint_name + "/position");
     config.names.push_back(joint_name + "/velocity");
   }
@@ -51,6 +53,7 @@ controller_interface::CallbackReturn GravityCompensationController::on_init()
   try {
     // Declare parameters
     auto_declare<std::vector<std::string>>("joints", std::vector<std::string>());
+    auto_declare<std::vector<std::string>>("state_joints", std::vector<std::string>());
     auto_declare<double>("max_effort", 50.0);
     auto_declare<double>("velocity_filter_alpha", 0.99);
 
@@ -156,6 +159,8 @@ controller_interface::CallbackReturn GravityCompensationController::on_configure
 {
   // Get parameters
   joint_names_ = get_node()->get_parameter("joints").as_string_array();
+  const auto state_only_joints =
+    get_node()->get_parameter("state_joints").as_string_array();
   max_effort_ = get_node()->get_parameter("max_effort").as_double();
   velocity_filter_alpha_ = get_node()->get_parameter("velocity_filter_alpha").as_double();
 
@@ -166,6 +171,19 @@ controller_interface::CallbackReturn GravityCompensationController::on_configure
 
   RCLCPP_INFO(get_node()->get_logger(), 
               "Configuring GravityCompensationController with %zu joints", joint_names_.size());
+
+  state_joint_names_.clear();
+  std::set<std::string> seen_state_joints;
+  for (const auto & name : state_only_joints) {
+    if (seen_state_joints.insert(name).second) {
+      state_joint_names_.push_back(name);
+    }
+  }
+  for (const auto & name : joint_names_) {
+    if (seen_state_joints.insert(name).second) {
+      state_joint_names_.push_back(name);
+    }
+  }
 
   // Get URDF from robot_description parameter
   std::string robot_description;
@@ -228,7 +246,26 @@ controller_interface::CallbackReturn GravityCompensationController::on_configure
     }
   }
 
-  // Load per-joint effort limits and verify all joints exist in model. Also
+  // Verify state-only joints exist in model. These are read into q/v for
+  // kinematics, but no effort command interface is claimed for them.
+  state_joint_idx_v_.assign(state_joint_names_.size(), -1);
+  for (size_t i = 0; i < state_joint_names_.size(); ++i) {
+    const std::string & joint_name = state_joint_names_[i];
+    auto it = joint_name_to_idx_v.find(joint_name);
+    if (it == joint_name_to_idx_v.end()) {
+      RCLCPP_ERROR(get_node()->get_logger(),
+                   "State joint %s not found in dynamics model!", joint_name.c_str());
+      return controller_interface::CallbackReturn::ERROR;
+    }
+    state_joint_idx_v_[i] = it->second;
+  }
+  RCLCPP_INFO(
+    get_node()->get_logger(),
+    "GravityCompensationController reads %zu state joints (%zu commanded, %zu state-only).",
+    state_joint_names_.size(), joint_names_.size(),
+    state_joint_names_.size() - joint_names_.size());
+
+  // Load per-joint effort limits and verify all commanded joints exist in model. Also
   // cache idx_v per joint so update() does not have to scan the Pinocchio
   // model on every realtime tick.
   joint_idx_v_.assign(joint_names_.size(), -1);
@@ -320,10 +357,10 @@ controller_interface::CallbackReturn GravityCompensationController::on_activate(
   const rclcpp_lifecycle::State & /*previous_state*/)
 {
   // Verify that all required interfaces are available
-  if (state_interfaces_.size() != joint_names_.size() * 2) {
+  if (state_interfaces_.size() != state_joint_names_.size() * 2) {
     RCLCPP_ERROR(get_node()->get_logger(),
                  "Expected %zu state interfaces, got %zu",
-                 joint_names_.size() * 2, state_interfaces_.size());
+                 state_joint_names_.size() * 2, state_interfaces_.size());
     return controller_interface::CallbackReturn::ERROR;
   }
 
@@ -352,15 +389,15 @@ controller_interface::CallbackReturn GravityCompensationController::on_deactivat
 }
 
 controller_interface::return_type GravityCompensationController::update(
-  const rclcpp::Time & /*time*/, const rclcpp::Duration & period)
+  const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/)
 {
-  // Read joint states from state_interfaces and map to full state vector.
-  // Note: q_ and v_ are size nq/nv (18), but we only control 14 joints.
-  // idx_v for each controlled joint was cached in on_configure().
-  for (size_t i = 0; i < joint_names_.size(); ++i) {
+  // Read commanded and state-only joint states into the full dynamics vector.
+  // state-only joints are not effort-controlled here; they only update the
+  // kinematic tree used to compute gravity for commanded joints.
+  for (size_t i = 0; i < state_joint_names_.size(); ++i) {
     const double q_current = state_interfaces_[2 * i].get_value();      // position
     const double v_current = state_interfaces_[2 * i + 1].get_value();  // velocity
-    const int idx_v = joint_idx_v_[i];
+    const int idx_v = state_joint_idx_v_[i];
 
     if (idx_v >= 0 && idx_v < q_.size()) {
       q_[idx_v] = q_current;

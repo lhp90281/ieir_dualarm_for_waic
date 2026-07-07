@@ -13,6 +13,7 @@
   <exec_depend>usb2can</exec_depend>
   <exec_depend>eiriarm_controllers</exec_depend>
   <exec_depend>dual_arm_support</exec_depend>
+  <exec_depend>wheel_arm_waist</exec_depend>
   <exec_depend>xacro</exec_depend>
   <exec_depend>controller_manager</exec_depend>
 

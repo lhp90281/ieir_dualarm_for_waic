@@ -122,6 +122,27 @@ ament_target_dependencies(joint_position_controller
   trajectory_msgs
 )
 
+# Waist Position Controller Plugin
+add_library(waist_position_controller SHARED
+  src/waist_position_controller.cpp
+)
+
+target_include_directories(waist_position_controller PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+
+ament_target_dependencies(waist_position_controller
+  rclcpp
+  rclcpp_lifecycle
+  controller_interface
+  hardware_interface
+  pluginlib
+  realtime_tools
+  geometry_msgs
+  std_msgs
+)
+
 # Cartesian Position Controller Plugin
 add_library(cartesian_position_controller_plugin SHARED
   src/cartesian_position_controller_plugin.cpp
@@ -199,6 +220,7 @@ install(TARGETS
   gravity_compensation_controller
   joint_impedance_controller_plugin
   joint_position_controller
+  waist_position_controller
   cartesian_position_controller_plugin
   topic_based_hardware_interface
   dm_hardware_interface
@@ -284,6 +306,26 @@ install(PROGRAMS scripts/teleop_joint_bridge.py
 install(PROGRAMS scripts/teleop_force_observer.py
   DESTINATION lib/${PROJECT_NAME}
   RENAME teleop_force_observer
+)
+
+install(PROGRAMS scripts/pico_xr_udp_sender.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME pico_xr_udp_sender
+)
+
+install(PROGRAMS scripts/pico_arm_angle_bridge.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME pico_arm_angle_bridge
+)
+
+install(PROGRAMS scripts/arm_angle_debug_monitor.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME arm_angle_debug_monitor
+)
+
+install(PROGRAMS scripts/waist_planar_target.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME waist_planar_target
 )
 
 # ============================================================================

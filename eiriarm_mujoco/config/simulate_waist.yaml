@@ -1,0 +1,7 @@
+mujoco_simulator:
+  modelFile: "package://wheel_arm_waist/mjcf/waist_dual_arm_robot.xml"
+  jointCommandsTopic: "/ctrl/command"
+  jointGainsTopic: "/ctrl/gains"
+  unPauseService: "/unpause_physics"
+  initPauseFlag: true
+  modelTableFlag: true

@@ -8,21 +8,44 @@
 
 ## 目录
 
-- [1. 编译与环境](#1-编译与环境)
-- [2. 真机启动](#2-真机启动)
-- [3. 控制器模式](#3-控制器模式)
-- [4. 关节位置控制](#4-关节位置控制)
-- [5. 笛卡尔逆解控制](#5-笛卡尔逆解控制)
-- [6. 回零](#6-回零)
-- [7. 示教录制与回放](#7-示教录制与回放)
-- [8. MuJoCo 仿真](#8-mujoco-仿真)
-- [9. MuJoCo 真机显示/编辑面板](#9-mujoco-真机显示编辑面板)
-- [10. 双机遥操作](#10-双机遥操作)
-- [11. 夹爪](#11-夹爪)
-- [12. 关节零点标定](#12-关节零点标定)
-- [13. 摩擦辨识与重力补偿调参](#13-摩擦辨识与重力补偿调参不建议使用需要拆除电机独立标定不能整臂标定)
-- [14. 主要文件](#14-主要文件)
-- [15. 故障排查](#15-故障排查)
+- [EiriArm Bringup 使用手册](#eiriarm-bringup-使用手册)
+  - [目录](#目录)
+  - [1. 编译与环境](#1-编译与环境)
+  - [2. 真机启动](#2-真机启动)
+    - [终端 1：启动 USB-CAN 桥](#终端-1启动-usb-can-桥)
+    - [终端 2：启动真机控制端](#终端-2启动真机控制端)
+  - [3. 控制器模式](#3-控制器模式)
+  - [4. 关节位置控制](#4-关节位置控制)
+  - [5. 笛卡尔逆解控制](#5-笛卡尔逆解控制)
+  - [6. 回零](#6-回零)
+  - [7. 示教录制与回放](#7-示教录制与回放)
+    - [录制](#录制)
+    - [回放](#回放)
+  - [8. MuJoCo 仿真](#8-mujoco-仿真)
+  - [9. MuJoCo 真机显示/编辑面板](#9-mujoco-真机显示编辑面板)
+  - [10. 双机遥操作](#10-双机遥操作)
+    - [启动拓扑](#启动拓扑)
+    - [无力反馈模式](#无力反馈模式)
+    - [力反馈模式（实验性，不建议使用）](#力反馈模式实验性不建议使用)
+    - [安全参数](#安全参数)
+    - [直接运行节点](#直接运行节点)
+    - [外力估计观测](#外力估计观测)
+  - [11. 夹爪](#11-夹爪)
+  - [12. 关节零点标定](#12-关节零点标定)
+    - [hard-stop 标定](#hard-stop-标定)
+    - [当前姿态设为零位](#当前姿态设为零位)
+    - [标定后验证](#标定后验证)
+  - [13. 摩擦辨识与重力补偿调参（不建议使用，需要拆除电机独立标定，不能整臂标定）](#13-摩擦辨识与重力补偿调参不建议使用需要拆除电机独立标定不能整臂标定)
+  - [14. 主要文件](#14-主要文件)
+  - [15. 故障排查](#15-故障排查)
+    - [找不到串口](#找不到串口)
+    - [电机没有状态](#电机没有状态)
+    - [单电机不能使能/失能，启动失败](#单电机不能使能失能启动失败)
+    - [重力补偿下机械臂乱动，补偿不正确](#重力补偿下机械臂乱动补偿不正确)
+    - [控制器切换失败](#控制器切换失败)
+    - [录制时机械臂动不了](#录制时机械臂动不了)
+    - [MuJoCo 面板按 `E` 后 slider 被拉回](#mujoco-面板按-e-后-slider-被拉回)
+    - [笛卡尔目标不动](#笛卡尔目标不动)
 
 ---
 
@@ -278,12 +301,17 @@ ros2 launch eiriarm_bringup real_robot.launch.py controller:=cartesian_position
 ```bash
 /cartesian_position_controller/left_target_pose
 /cartesian_position_controller/right_target_pose
+/cartesian_position_controller/left_hand_point
+/cartesian_position_controller/right_hand_point
+/cartesian_position_controller/left_tracker_point
+/cartesian_position_controller/right_tracker_point
 /cartesian_position_controller/joint_homing
 ```
 
 消息类型：
 
 - 左右目标：`geometry_msgs/msg/PoseStamped`
+- hand/tracker 点：`geometry_msgs/msg/PointStamped`，坐标在 `base_footprint`/URDF world 下；只在 `enable_arm_angle_control=true` 时用于计算标量臂角误差，不作为 link 位置目标
 - homing：`std_msgs/msg/String`，值为 `left`、`right` 或 `both`
 
 它发布：
@@ -291,6 +319,8 @@ ros2 launch eiriarm_bringup real_robot.launch.py controller:=cartesian_position
 ```bash
 /cartesian_position_controller/left_cartesian_state
 /cartesian_position_controller/right_cartesian_state
+/cartesian_position_controller/left_arm_angle_debug
+/cartesian_position_controller/right_arm_angle_debug
 /cartesian_position_controller/feedback
 /cartesian_position_controller/homing_status
 ```
@@ -300,6 +330,12 @@ ros2 launch eiriarm_bringup real_robot.launch.py controller:=cartesian_position
 ```bash
 ros2 run eiriarm_controllers cartesian_keyboard_control
 ```
+
+键盘映射：
+
+- 末端位置：`W/S` 控 X，`A/D` 控 Y，`Q/E` 控 Z
+- 末端姿态：小键盘 `8/2` pitch，`4/6` roll，`7/9` yaw
+- `Tab` 切换左臂、右臂、双臂；`+/-` 调步长；`R` 触发关节回零
 
 注意：
 
@@ -324,6 +360,39 @@ src/eiriarm_controllers/config/cartesian_position_controller.yaml
 - `ik_damping`
 - `ik_dt`
 - `position_interpolation_speed`
+- `enable_arm_angle_control`
+- `k_phi`
+- `phi_filter_alpha`
+- `tracker_scale`
+- `damping_ee`
+- `damping_phi`
+- `max_qdot_phi`
+- `max_qdot_total`
+- `left_shoulder_frame` / `right_shoulder_frame`
+- `left_elbow_frame` / `right_elbow_frame`
+- `left_wrist_frame` / `right_wrist_frame`
+
+臂角控制默认关闭。开启后，末端 6D IK 仍是主任务，hand/tracker 只生成一个绕肩-腕轴的标量臂角误差，并通过末端任务零空间投影影响肘部；不会把 tracker 当作 link 的 3D 位置目标。
+
+Pico/XR 测试时分两个进程：
+
+```bash
+# ROS 2 终端：收 UDP 并发布控制器目标
+source install/setup.bash
+ros2 run eiriarm_controllers pico_arm_angle_bridge \
+  --left-tracker-serial PC2310BLH9020707B \
+  --right-tracker-serial PC2310BLH9020740B
+```
+
+```bash
+# conda 终端：读取 XR SDK 并发送 UDP
+conda activate pico_remote
+python /home/lhp/ros2_ws/install/eiriarm_controllers/lib/eiriarm_controllers/pico_xr_udp_sender \
+  --host 127.0.0.1 \
+  --port 15050
+```
+
+按住左/右 grip 激活对应手臂；松开 grip 时桥接会发布当前测量末端姿态作为保持目标，并重置下一次遥操作基准。`B` 键会临时切到关节位置控制并回到 `readypose`，完成后再切回笛卡尔控制。
 
 ---
 
@@ -340,6 +409,12 @@ ros2 launch eiriarm_bringup go_home.launch.py
 
 ```bash
 ros2 launch eiriarm_bringup go_home.launch.py duration:=8.0
+```
+
+Ready pose，避开双臂伸直奇异位：
+
+```bash
+ros2 launch eiriarm_bringup go_home.launch.py pose:=readypose
 ```
 
 回零后保持关节位置控制，方便马上接回放：
@@ -359,7 +434,8 @@ ros2 launch eiriarm_bringup go_home.launch.py \
 
 | 参数 | 默认 | 说明 |
 |---|---:|---|
-| `duration` | `5.0` | 插值到零位的时间 |
+| `duration` | `5.0` | 插值到目标姿态的时间 |
+| `pose` | `zero` | `zero` 为全零；`readypose` 为左右 `joint_3=-1.5708`、其他关节为 0 |
 | `restore_gravity` | `true` | 完成后是否切回重力补偿 |
 | `joints` | 空 | 空表示读取控制器中的关节列表 |
 | `command_topic` | `/joint_position_command` | 轨迹命令话题 |
@@ -477,6 +553,29 @@ ros2 launch eiriarm_bringup system.launch.py controller_type:=joint_position
 ros2 launch eiriarm_bringup system.launch.py controller_type:=cartesian_position
 ```
 
+带腰部的新模型单独启用，不影响默认双臂模型：
+
+```bash
+ros2 launch eiriarm_bringup system.launch.py \
+  model:=waist_dual_arm \
+  controller_type:=cartesian_position
+```
+
+`model:=waist_dual_arm` 会额外启动 `waist_position_controller`。腰部控制输入：
+
+- `/waist_controller/planar_target`：`geometry_msgs/msg/PointStamped`，使用 `point.x` 和 `point.z` 解 `joint1/joint2`
+- `/waist_controller/tracker_pose`：`geometry_msgs/msg/PoseStamped`，由 Pico 腰部 tracker 提供姿态
+- `/waist_controller/grip_active`：`std_msgs/msg/Bool`，按下时记录 tracker/腰部基准，松开保持当前位置
+
+Pico bridge 指定腰部 tracker：
+
+```bash
+ros2 run eiriarm_controllers pico_arm_angle_bridge \
+  --right-tracker-serial PA_RIGHT_ARM \
+  --waist-tracker-serial PA_WAIST \
+  --waist-grip-side right
+```
+
 只启动 MuJoCo：
 
 ```bash
@@ -493,8 +592,11 @@ ros2 launch eiriarm_bringup controllers.launch.py hardware:=sim controller_type:
 
 ```bash
 src/eiriarm_mujoco/config/simulate.yaml
+src/eiriarm_mujoco/config/simulate_waist.yaml
 src/eiriarm_controllers/config/dual_arm_sim_controllers.yaml
+src/eiriarm_controllers/config/waist_sim_controllers.yaml
 src/eiriarm_controllers/config/dual_arm_sim_ros2_control.urdf.xacro
+src/eiriarm_controllers/config/waist_dual_arm_sim_ros2_control.urdf.xacro
 ```
 
 仿真和真机接口已经对齐为 MIT 五参数形式：

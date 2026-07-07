@@ -23,6 +23,10 @@ src/eiriarm_bringup/README.md
 
 注意：本包不提供运动规划。笛卡尔控制器只对目标位姿做 IK，并把结果作为关节目标插值执行；它不做碰撞检测、避障或路径搜索。
 
+笛卡尔控制器的末端目标是 `~/left_target_pose` / `~/right_target_pose`，消息类型为 `geometry_msgs/msg/PoseStamped`。控制器只做目标位姿附近的 IK 和关节插值，不做路径规划、碰撞检测或硬约束式冗余控制。
+
+可选臂角控制通过 `enable_arm_angle_control` 打开。打开后，`~/left_hand_point` / `~/left_tracker_point` 和右臂对应 topic 只用于生成一个标量臂角误差；该误差会投影到末端 6D 任务零空间里，不会把 tracker 当作 link 的 3D 位置目标。调试量发布在 `~/left_arm_angle_debug` / `~/right_arm_angle_debug`。
+
 常用入口：
 
 ```bash

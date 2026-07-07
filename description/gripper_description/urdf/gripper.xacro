@@ -11,8 +11,8 @@
     <link name="${prefix}gripper_base_link">
       <inertial>
         <origin xyz="1.1802E-06 6.1128E-05 0.030778" rpy="0 0 0" />
-        <mass value="0.13427" />
-        <inertia ixx="3.2989E-05" ixy="6.6347E-08" ixz="-5.3189E-10" iyy="6.393E-05" iyz="4.1834E-08" izz="7.8294E-05" />
+        <mass value="0.35269004" />
+        <inertia ixx="0.00014495" ixy="0.00000026" ixz="0.00000000" iyy="0.00019701" iyz="0.00000061" izz="0.00018806" />
       </inertial>
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0" />
@@ -34,8 +34,8 @@
     <link name="${prefix}right_finger">
       <inertial>
         <origin xyz="0.0034569 0.0014257 -0.003385" rpy="0 0 0" />
-        <mass value="0.045391" />
-        <inertia ixx="1.0348E-05" ixy="-5.9266E-09" ixz="-1.3649E-06" iyy="1.4034E-05" iyz="1.0436E-07" izz="1.3172E-05" />
+        <mass value="0.04503966" />
+        <inertia ixx="0.00002016" ixy="-0.00000156" ixz="-0.00000086" iyy="0.00002659" iyz="-0.00000157" izz="0.00001741" />
       </inertial>
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0" />
@@ -66,8 +66,8 @@
     <link name="${prefix}left_finger">
       <inertial>
         <origin xyz="-0.0034569 -0.0014257 -0.003385" rpy="0 0 0" />
-        <mass value="0.045391" />
-        <inertia ixx="1.0348E-05" ixy="-5.9266E-09" ixz="1.3649E-06" iyy="1.4034E-05" iyz="-1.0436E-07" izz="1.3172E-05" />
+        <mass value="0.04503966" />
+        <inertia ixx="0.00002016" ixy="-0.00000156" ixz="0.00000086" iyy="0.00002659" iyz="-0.00000157" izz="0.00001741" />
       </inertial>
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0" />

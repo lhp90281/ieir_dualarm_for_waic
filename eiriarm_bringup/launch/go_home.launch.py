@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Ramp the arm(s) to q=0 (home pose) and restore gravity-comp.
+Ramp the arm(s) to a named joint pose and restore gravity-comp.
 
 Thin launch wrapper around the `go_home` executable in eiriarm_controllers.
 Run this AFTER `real_robot.launch.py` is up (in a third terminal); the
@@ -9,7 +9,7 @@ or inactive depending on `controller:=`), so this helper just:
 
   1. ensures joint_position_controller is active, without re-activating it
      if it is already active
-  2. publishes a 1-point JointTrajectory at q=0 with
+  2. publishes a 1-point JointTrajectory at the selected pose with
      time_from_start=duration on /joint_position_command
   3. sleeps for `duration`
   4. (optional, default ON) switches back only if this helper activated
@@ -20,6 +20,9 @@ Usage
 
   # default: 5s ramp, restore gravity comp afterwards
   ros2 launch eiriarm_bringup go_home.launch.py
+
+  # ready pose, avoids the straight-arm singularity
+  ros2 launch eiriarm_bringup go_home.launch.py pose:=readypose
 
   # slow 8s ramp; leave joint_position_controller active so the next
   # `replay.launch.py` does not have to re-switch it in
@@ -34,7 +37,9 @@ Usage
 Arguments
 ---------
 
-  duration         Ramp seconds from current pose to q=0 (default 5.0).
+  duration         Ramp seconds from current pose to target pose (default 5.0).
+  pose             zero|readypose. readypose sets left/right_joint_3 to
+                   -1.5708 and every other joint to 0.
   restore_gravity  true|false. When true (default), restores the previous
                    controller state if this helper activated
                    joint_position_controller after the ramp.
@@ -57,6 +62,7 @@ def _truthy(s: str) -> bool:
 
 def _build_nodes(context, *args, **kwargs):
     duration = LaunchConfiguration('duration').perform(context).strip()
+    pose = LaunchConfiguration('pose').perform(context).strip()
     restore = LaunchConfiguration('restore_gravity').perform(context)
     joints = LaunchConfiguration('joints').perform(context).strip()
     cmd_topic = LaunchConfiguration('command_topic').perform(context).strip()
@@ -68,6 +74,7 @@ def _build_nodes(context, *args, **kwargs):
     # controller's own `joints` parameter.
     argv = [
         '--duration', duration,
+        '--pose', pose,
         '--command-topic', cmd_topic,
     ]
     if joints:
@@ -91,7 +98,16 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'duration',
             default_value='5.0',
-            description='Ramp seconds from current pose to q=0',
+            description='Ramp seconds from current pose to target pose',
+        ),
+        DeclareLaunchArgument(
+            'pose',
+            default_value='zero',
+            description=(
+                'Target pose. zero: all joints 0. readypose: left/right_joint_3 '
+                'at -1.5708, all other joints 0.'
+            ),
+            choices=['zero', 'readypose'],
         ),
         DeclareLaunchArgument(
             'restore_gravity',

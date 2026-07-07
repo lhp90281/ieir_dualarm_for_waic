@@ -1,5 +1,7 @@
 #include "eiriarm_controllers/topic_based_hardware_interface.hpp"
 #include <algorithm>
+#include <cmath>
+#include <exception>
 #include <memory>
 #include <string>
 #include <vector>
@@ -37,6 +39,17 @@ hardware_interface::CallbackReturn TopicBasedHardwareInterface::on_init(
   if (info_.hardware_parameters.find("gains_topic") != info_.hardware_parameters.end()) {
     gains_topic_ = info_.hardware_parameters["gains_topic"];
   }
+  if (info_.hardware_parameters.find("switch_hold_duration_sec") != info_.hardware_parameters.end()) {
+    try {
+      switch_hold_duration_sec_ =
+        std::stod(info_.hardware_parameters["switch_hold_duration_sec"]);
+    } catch (const std::exception &) {
+      switch_hold_duration_sec_ = 0.0;
+    }
+  }
+  if (switch_hold_duration_sec_ < 0.0) {
+    switch_hold_duration_sec_ = 0.0;
+  }
 
   // Extract joint names from URDF
   joint_names_.clear();
@@ -53,6 +66,11 @@ hardware_interface::CallbackReturn TopicBasedHardwareInterface::on_init(
   joint_effort_commands_.resize(joint_names_.size(), 0.0);
   joint_stiffness_.resize(joint_names_.size(), 0.0);
   joint_damping_.resize(joint_names_.size(), 0.0);
+  hold_position_commands_.resize(joint_names_.size(), 0.0);
+  hold_velocity_commands_.resize(joint_names_.size(), 0.0);
+  hold_effort_commands_.resize(joint_names_.size(), 0.0);
+  hold_stiffness_.resize(joint_names_.size(), 0.0);
+  hold_damping_.resize(joint_names_.size(), 0.0);
 
   // Create joint name to index map
   for (size_t i = 0; i < joint_names_.size(); ++i) {
@@ -89,6 +107,8 @@ hardware_interface::CallbackReturn TopicBasedHardwareInterface::on_configure(
               "Publishing commands to: %s", command_topic_.c_str());
   RCLCPP_INFO(node_->get_logger(),
               "Publishing gains to: %s", gains_topic_.c_str());
+  RCLCPP_INFO(node_->get_logger(),
+              "Controller switch hold duration: %.3f s", switch_hold_duration_sec_);
 
   return hardware_interface::CallbackReturn::SUCCESS;
 }
@@ -159,6 +179,39 @@ TopicBasedHardwareInterface::export_command_interfaces()
   }
 
   return command_interfaces;
+}
+
+hardware_interface::return_type TopicBasedHardwareInterface::prepare_command_mode_switch(
+  const std::vector<std::string> & start_interfaces,
+  const std::vector<std::string> & stop_interfaces)
+{
+  (void)start_interfaces;
+  if (switch_hold_duration_sec_ <= 0.0 || stop_interfaces.empty()) {
+    switch_hold_pending_ = false;
+    return hardware_interface::return_type::OK;
+  }
+
+  hold_position_commands_ = joint_position_commands_;
+  hold_velocity_commands_ = joint_velocity_commands_;
+  hold_effort_commands_ = joint_effort_commands_;
+  hold_stiffness_ = joint_stiffness_;
+  hold_damping_ = joint_damping_;
+  switch_hold_pending_ = true;
+  return hardware_interface::return_type::OK;
+}
+
+hardware_interface::return_type TopicBasedHardwareInterface::perform_command_mode_switch(
+  const std::vector<std::string> & start_interfaces,
+  const std::vector<std::string> & stop_interfaces)
+{
+  (void)start_interfaces;
+  if (switch_hold_pending_ && !stop_interfaces.empty() && node_) {
+    switch_hold_until_ =
+      node_->now() + rclcpp::Duration::from_seconds(switch_hold_duration_sec_);
+    switch_hold_active_ = true;
+  }
+  switch_hold_pending_ = false;
+  return hardware_interface::return_type::OK;
 }
 
 hardware_interface::CallbackReturn TopicBasedHardwareInterface::on_activate(
@@ -263,19 +316,42 @@ hardware_interface::return_type TopicBasedHardwareInterface::write(
   const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/)
 {
   auto stamp = node_->now();
+  const bool hold_time_left = switch_hold_active_ && stamp < switch_hold_until_;
+  if (switch_hold_active_ && !hold_time_left) {
+    switch_hold_active_ = false;
+  }
+
+  bool use_hold_command = hold_time_left;
+  if (hold_time_left) {
+    bool replacement_gains_ready = false;
+    for (size_t i = 0; i < joint_names_.size(); ++i) {
+      const bool was_position_controlled =
+        std::abs(hold_stiffness_[i]) > 1e-9 || std::abs(hold_damping_[i]) > 1e-9;
+      const bool has_new_position_gains =
+        std::abs(joint_stiffness_[i]) > 1e-9 || std::abs(joint_damping_[i]) > 1e-9;
+      if (was_position_controlled && has_new_position_gains) {
+        replacement_gains_ready = true;
+        break;
+      }
+    }
+    if (replacement_gains_ready) {
+      use_hold_command = false;
+      switch_hold_active_ = false;
+    }
+  }
 
   auto command_msg = std::make_shared<sensor_msgs::msg::JointState>();
   command_msg->header.stamp = stamp;
   command_msg->name = joint_names_;
-  command_msg->position = joint_position_commands_;
-  command_msg->velocity = joint_velocity_commands_;
-  command_msg->effort = joint_effort_commands_;
+  command_msg->position = use_hold_command ? hold_position_commands_ : joint_position_commands_;
+  command_msg->velocity = use_hold_command ? hold_velocity_commands_ : joint_velocity_commands_;
+  command_msg->effort = use_hold_command ? hold_effort_commands_ : joint_effort_commands_;
 
   auto gains_msg = std::make_shared<sensor_msgs::msg::JointState>();
   gains_msg->header.stamp = stamp;
   gains_msg->name = joint_names_;
-  gains_msg->position = joint_stiffness_;
-  gains_msg->velocity = joint_damping_;
+  gains_msg->position = use_hold_command ? hold_stiffness_ : joint_stiffness_;
+  gains_msg->velocity = use_hold_command ? hold_damping_ : joint_damping_;
 
   command_pub_->publish(*command_msg);
   gains_pub_->publish(*gains_msg);
