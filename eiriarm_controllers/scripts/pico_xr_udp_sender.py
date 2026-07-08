@@ -21,6 +21,13 @@ def _serial_to_str(value):
     return str(value)
 
 
+def _safe_call(fn, default=None):
+    try:
+        return fn()
+    except Exception:
+        return default
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
@@ -89,11 +96,15 @@ def main():
                         "pose": _as_list(xrt.get_left_controller_pose()),
                         "grip": float(xrt.get_left_grip()),
                         "trigger": float(xrt.get_left_trigger()),
+                        "axis": _as_list(_safe_call(xrt.get_left_axis, [0.0, 0.0])),
+                        "axis_click": bool(_safe_call(xrt.get_left_axis_click, False)),
                     },
                     "right": {
                         "pose": _as_list(xrt.get_right_controller_pose()),
                         "grip": float(xrt.get_right_grip()),
                         "trigger": float(xrt.get_right_trigger()),
+                        "axis": _as_list(_safe_call(xrt.get_right_axis, [0.0, 0.0])),
+                        "axis_click": bool(_safe_call(xrt.get_right_axis_click, False)),
                     },
                 },
                 "buttons": {

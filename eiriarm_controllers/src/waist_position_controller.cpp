@@ -64,11 +64,17 @@ controller_interface::CallbackReturn WaistPositionController::on_init()
     auto_declare<double>("tracker_filter_alpha", 0.35);
     auto_declare<double>("yaw_scale", 1.0);
     auto_declare<double>("pitch_scale", 1.0);
+    auto_declare<double>("joystick_pitch_rate", 0.7);
+    auto_declare<double>("joystick_yaw_rate", 0.7);
+    auto_declare<double>("joystick_deadzone", 0.08);
+    auto_declare<bool>("compensate_pitch_on_planar", true);
     auto_declare<std::string>("planar_target_topic", "/waist_controller/planar_target");
     auto_declare<std::string>("planar_state_topic", "/waist_controller/planar_state");
     auto_declare<std::string>("tracker_pose_topic", "/waist_controller/tracker_pose");
     auto_declare<std::string>("grip_topic", "/waist_controller/grip_active");
     auto_declare<std::string>("joint_command_topic", "/waist_controller/joint_command");
+    auto_declare<std::string>("pitch_axis_topic", "/waist_controller/pitch_axis");
+    auto_declare<std::string>("yaw_axis_topic", "/waist_controller/yaw_axis");
   } catch (const std::exception & e) {
     RCLCPP_ERROR(get_node()->get_logger(), "WaistPositionController init failed: %s", e.what());
     return controller_interface::CallbackReturn::ERROR;
@@ -120,17 +126,25 @@ controller_interface::CallbackReturn WaistPositionController::on_configure(
     node->get_parameter("tracker_filter_alpha").as_double(), 0.0, 1.0);
   yaw_scale_ = node->get_parameter("yaw_scale").as_double();
   pitch_scale_ = node->get_parameter("pitch_scale").as_double();
+  joystick_pitch_rate_ = node->get_parameter("joystick_pitch_rate").as_double();
+  joystick_yaw_rate_ = node->get_parameter("joystick_yaw_rate").as_double();
+  joystick_deadzone_ = std::max(0.0, node->get_parameter("joystick_deadzone").as_double());
+  compensate_pitch_on_planar_ = node->get_parameter("compensate_pitch_on_planar").as_bool();
   planar_target_topic_ = node->get_parameter("planar_target_topic").as_string();
   planar_state_topic_ = node->get_parameter("planar_state_topic").as_string();
   tracker_pose_topic_ = node->get_parameter("tracker_pose_topic").as_string();
   grip_topic_ = node->get_parameter("grip_topic").as_string();
   joint_command_topic_ = node->get_parameter("joint_command_topic").as_string();
+  pitch_axis_topic_ = node->get_parameter("pitch_axis_topic").as_string();
+  yaw_axis_topic_ = node->get_parameter("yaw_axis_topic").as_string();
 
   planar_target_sub_ = node->create_subscription<geometry_msgs::msg::PointStamped>(
     planar_target_topic_, 10,
     [this](const geometry_msgs::msg::PointStamped::SharedPtr msg) {
-      planar_target_buffer_.writeFromNonRT(
-        std::make_shared<geometry_msgs::msg::PointStamped>(*msg));
+      auto command = std::make_shared<PlanarCommand>();
+      command->sequence = ++planar_target_sequence_nonrt_;
+      command->point = *msg;
+      planar_target_buffer_.writeFromNonRT(command);
     });
   tracker_pose_sub_ = node->create_subscription<geometry_msgs::msg::PoseStamped>(
     tracker_pose_topic_, 10,
@@ -142,6 +156,16 @@ controller_interface::CallbackReturn WaistPositionController::on_configure(
     grip_topic_, 10,
     [this](const std_msgs::msg::Bool::SharedPtr msg) {
       grip_buffer_.writeFromNonRT(std::make_shared<std_msgs::msg::Bool>(*msg));
+    });
+  pitch_axis_sub_ = node->create_subscription<std_msgs::msg::Float64>(
+    pitch_axis_topic_, 10,
+    [this](const std_msgs::msg::Float64::SharedPtr msg) {
+      pitch_axis_buffer_.writeFromNonRT(std::make_shared<std_msgs::msg::Float64>(*msg));
+    });
+  yaw_axis_sub_ = node->create_subscription<std_msgs::msg::Float64>(
+    yaw_axis_topic_, 10,
+    [this](const std_msgs::msg::Float64::SharedPtr msg) {
+      yaw_axis_buffer_.writeFromNonRT(std::make_shared<std_msgs::msg::Float64>(*msg));
     });
   joint_command_sub_ = node->create_subscription<trajectory_msgs::msg::JointTrajectory>(
     joint_command_topic_, 10,
@@ -160,9 +184,10 @@ controller_interface::CallbackReturn WaistPositionController::on_configure(
 
   RCLCPP_INFO(
     node->get_logger(),
-    "WaistPositionController configured: planar=%s planar_state=%s tracker=%s grip=%s joint_command=%s",
+    "WaistPositionController configured: planar=%s planar_state=%s tracker=%s grip=%s pitch_axis=%s yaw_axis=%s joint_command=%s",
     planar_target_topic_.c_str(), planar_state_topic_.c_str(), tracker_pose_topic_.c_str(),
-    grip_topic_.c_str(), joint_command_topic_.c_str());
+    grip_topic_.c_str(), pitch_axis_topic_.c_str(), yaw_axis_topic_.c_str(),
+    joint_command_topic_.c_str());
   return controller_interface::CallbackReturn::SUCCESS;
 }
 
@@ -187,9 +212,15 @@ controller_interface::CallbackReturn WaistPositionController::on_activate(
   tracker_pose_buffer_.reset();
   grip_buffer_.reset();
   joint_command_buffer_.reset();
+  pitch_axis_buffer_.reset();
+  yaw_axis_buffer_.reset();
   planar_target_received_ = false;
+  planar_target_sequence_rt_ = 0;
   tracker_grip_last_ = false;
   tracker_baseline_valid_ = false;
+  torso_pitch_target_initialized_ = true;
+  torso_pitch_target_ =
+    torso_pitch_from_joints(command_pos_[kJoint1], command_pos_[kJoint2], command_pos_[kPitch]);
   joint_command_sequence_rt_ = 0;
   return controller_interface::CallbackReturn::SUCCESS;
 }
@@ -223,6 +254,12 @@ double WaistPositionController::wrap_angle(double angle)
   return angle;
 }
 
+double WaistPositionController::torso_pitch_from_joints(
+  double q1, double q2, double q_pitch) const
+{
+  return wrap_angle(q1 - q2 + q_pitch);
+}
+
 double WaistPositionController::shortest_angle_delta(double from, double to)
 {
   return wrap_angle(to - from);
@@ -247,49 +284,81 @@ void WaistPositionController::pose_to_yaw_pitch(
 
 void WaistPositionController::solve_planar_target(double x, double z)
 {
-  double q1 = target_pos_[kJoint1];
-  double q2 = target_pos_[kJoint2];
-  const double target_x = x - joint1_origin_xz_[0];
-  const double target_z = z - joint1_origin_xz_[1];
+  double best_q1 = target_pos_[kJoint1];
+  double best_q2 = target_pos_[kJoint2];
+  double best_cost = std::numeric_limits<double>::infinity();
 
-  for (int iter = 0; iter < 12; ++iter) {
+  const double rx = x - joint1_origin_xz_[0];
+  const double rz = z - joint1_origin_xz_[1];
+  const double r_norm = std::hypot(rx, rz);
+  const double l1 = std::hypot(link1_vector_xz_[0], link1_vector_xz_[1]);
+  const double l2 = std::hypot(link2_vector_xz_[0], link2_vector_xz_[1]);
+
+  if (r_norm < 1e-9 || l1 < 1e-9 || l2 < 1e-9) {
+    return;
+  }
+
+  const double a1 = std::atan2(link1_vector_xz_[1], link1_vector_xz_[0]);
+  const double a2 = std::atan2(link2_vector_xz_[1], link2_vector_xz_[0]);
+  const double cos_arg = clamp(
+    (r_norm * r_norm - l1 * l1 - l2 * l2) / (2.0 * l1 * l2),
+    -1.0, 1.0);
+  const double gamma = std::acos(cos_arg);
+
+  auto consider = [&](double q1, double q2) {
+    q1 = clamp(q1, min_positions_[kJoint1], max_positions_[kJoint1]);
+    q2 = clamp(q2, min_positions_[kJoint2], max_positions_[kJoint2]);
     const auto p = compute_planar_position(q1, q2);
-    const double px = p[0] - joint1_origin_xz_[0];
-    const double pz = p[1] - joint1_origin_xz_[1];
-    const double ex = target_x - px;
-    const double ez = target_z - pz;
-    if (std::hypot(ex, ez) < 1e-4) {
-      break;
+    const double ex = x - p[0];
+    const double ez = z - p[1];
+    const double smooth =
+      (q1 - target_pos_[kJoint1]) * (q1 - target_pos_[kJoint1]) +
+      (q2 - target_pos_[kJoint2]) * (q2 - target_pos_[kJoint2]);
+    const double cost = ex * ex + ez * ez + 1e-3 * smooth;
+    if (cost < best_cost) {
+      best_cost = cost;
+      best_q1 = q1;
+      best_q2 = q2;
     }
+  };
 
-    const double eps = 1e-5;
-    const auto p1 = compute_planar_position(q1 + eps, q2);
-    const auto p2 = compute_planar_position(q1, q2 + eps);
-    const double j11 = (p1[0] - p[0]) / eps;
-    const double j21 = (p1[1] - p[1]) / eps;
-    const double j12 = (p2[0] - p[0]) / eps;
-    const double j22 = (p2[1] - p[1]) / eps;
-
-    const double lambda2 = 1e-4;
-    const double a = j11 * j11 + j12 * j12 + lambda2;
-    const double b = j11 * j21 + j12 * j22;
-    const double d = j21 * j21 + j22 * j22 + lambda2;
-    const double det = a * d - b * b;
-    if (std::abs(det) < 1e-12) {
-      break;
+  for (const double sign : {1.0, -1.0}) {
+    const double q2_base = sign * gamma - (a2 - a1);
+    const double sx =
+      link1_vector_xz_[0] +
+      std::cos(q2_base) * link2_vector_xz_[0] -
+      std::sin(q2_base) * link2_vector_xz_[1];
+    const double sz =
+      link1_vector_xz_[1] +
+      std::sin(q2_base) * link2_vector_xz_[0] +
+      std::cos(q2_base) * link2_vector_xz_[1];
+    const double q1_base = std::atan2(sz, sx) - std::atan2(rz, rx);
+    for (int i = -1; i <= 1; ++i) {
+      for (int j = -1; j <= 1; ++j) {
+        consider(q1_base + 2.0 * kPi * static_cast<double>(i),
+          q2_base + 2.0 * kPi * static_cast<double>(j));
+      }
     }
-    const double y0 = (d * ex - b * ez) / det;
-    const double y1 = (-b * ex + a * ez) / det;
-    const double dq1 = j11 * y0 + j21 * y1;
-    const double dq2 = j12 * y0 + j22 * y1;
-
-    q1 = clamp(q1 + 0.6 * dq1, min_positions_[kJoint1], max_positions_[kJoint1]);
-    q2 = clamp(q2 + 0.6 * dq2, min_positions_[kJoint2], max_positions_[kJoint2]);
   }
 
   const double alpha = planar_filter_alpha_;
-  target_pos_[kJoint1] = (1.0 - alpha) * target_pos_[kJoint1] + alpha * q1;
-  target_pos_[kJoint2] = (1.0 - alpha) * target_pos_[kJoint2] + alpha * q2;
+  target_pos_[kJoint1] = (1.0 - alpha) * target_pos_[kJoint1] + alpha * best_q1;
+  target_pos_[kJoint2] = (1.0 - alpha) * target_pos_[kJoint2] + alpha * best_q2;
+  hold_torso_pitch_for_planar_target();
+}
+
+void WaistPositionController::hold_torso_pitch_for_planar_target()
+{
+  if (!compensate_pitch_on_planar_) {
+    return;
+  }
+  if (!torso_pitch_target_initialized_) {
+    torso_pitch_target_ =
+      torso_pitch_from_joints(target_pos_[kJoint1], target_pos_[kJoint2], target_pos_[kPitch]);
+    torso_pitch_target_initialized_ = true;
+  }
+  target_pos_[kPitch] = wrap_angle(
+    torso_pitch_target_ - (target_pos_[kJoint1] - target_pos_[kJoint2]));
 }
 
 std::array<double, 2> WaistPositionController::compute_planar_position(
@@ -369,7 +438,50 @@ void WaistPositionController::process_tracker_command()
     tracker_filter_alpha_ * yaw_target;
   target_pos_[kPitch] = (1.0 - tracker_filter_alpha_) * target_pos_[kPitch] +
     tracker_filter_alpha_ * pitch_target;
+  torso_pitch_target_ =
+    torso_pitch_from_joints(target_pos_[kJoint1], target_pos_[kJoint2], target_pos_[kPitch]);
+  torso_pitch_target_initialized_ = true;
   tracker_grip_last_ = true;
+}
+
+void WaistPositionController::process_joystick_command(double dt)
+{
+  if (dt <= 1e-6 || !std::isfinite(dt)) {
+    dt = 1.0 / 300.0;
+  }
+  if (!torso_pitch_target_initialized_) {
+    torso_pitch_target_ =
+      torso_pitch_from_joints(target_pos_[kJoint1], target_pos_[kJoint2], target_pos_[kPitch]);
+    torso_pitch_target_initialized_ = true;
+  }
+
+  double pitch_axis = 0.0;
+  auto * pitch_msg = pitch_axis_buffer_.readFromRT();
+  if (pitch_msg && *pitch_msg && std::isfinite((*pitch_msg)->data)) {
+    pitch_axis = clamp((*pitch_msg)->data, -1.0, 1.0);
+  }
+  if (std::abs(pitch_axis) < joystick_deadzone_) {
+    pitch_axis = 0.0;
+  }
+  if (pitch_axis != 0.0) {
+    torso_pitch_target_ = wrap_angle(torso_pitch_target_ + pitch_axis * joystick_pitch_rate_ * dt);
+    target_pos_[kPitch] = wrap_angle(
+      torso_pitch_target_ - (target_pos_[kJoint1] - target_pos_[kJoint2]));
+  } else if (compensate_pitch_on_planar_) {
+    hold_torso_pitch_for_planar_target();
+  }
+
+  double yaw_axis = 0.0;
+  auto * yaw_msg = yaw_axis_buffer_.readFromRT();
+  if (yaw_msg && *yaw_msg && std::isfinite((*yaw_msg)->data)) {
+    yaw_axis = clamp((*yaw_msg)->data, -1.0, 1.0);
+  }
+  if (std::abs(yaw_axis) < joystick_deadzone_) {
+    yaw_axis = 0.0;
+  }
+  if (yaw_axis != 0.0) {
+    target_pos_[kYaw] = wrap_angle(target_pos_[kYaw] + yaw_axis * joystick_yaw_rate_ * dt);
+  }
 }
 
 void WaistPositionController::process_joint_command()
@@ -400,7 +512,16 @@ void WaistPositionController::process_joint_command()
 
   tracker_grip_last_ = false;
   tracker_baseline_valid_ = false;
+  // Keep the joint-command target active after this cycle. Otherwise the
+  // no-planar-target hold branch would overwrite joint1/joint2 with the
+  // current command position before they finish moving to readypose.
   planar_target_received_ = true;
+  if (auto * planar_msg = planar_target_buffer_.readFromRT(); planar_msg && *planar_msg) {
+    planar_target_sequence_rt_ = (*planar_msg)->sequence;
+  }
+  torso_pitch_target_ =
+    torso_pitch_from_joints(target_pos_[kJoint1], target_pos_[kJoint2], target_pos_[kPitch]);
+  torso_pitch_target_initialized_ = true;
 }
 
 void WaistPositionController::apply_limits_and_rate(double dt)
@@ -421,8 +542,11 @@ controller_interface::return_type WaistPositionController::update(
   const rclcpp::Time & /*time*/, const rclcpp::Duration & period)
 {
   auto * planar_msg = planar_target_buffer_.readFromRT();
-  if (planar_msg && *planar_msg) {
-    solve_planar_target((*planar_msg)->point.x, (*planar_msg)->point.z);
+  if (planar_msg && *planar_msg &&
+      (*planar_msg)->sequence != planar_target_sequence_rt_)
+  {
+    planar_target_sequence_rt_ = (*planar_msg)->sequence;
+    solve_planar_target((*planar_msg)->point.point.x, (*planar_msg)->point.point.z);
     planar_target_received_ = true;
   } else if (!planar_target_received_) {
     target_pos_[kJoint1] = command_pos_[kJoint1];
@@ -430,6 +554,7 @@ controller_interface::return_type WaistPositionController::update(
   }
 
   process_tracker_command();
+  process_joystick_command(period.seconds());
   process_joint_command();
   apply_limits_and_rate(period.seconds());
 

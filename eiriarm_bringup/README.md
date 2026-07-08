@@ -394,6 +394,32 @@ python /home/lhp/ros2_ws/install/eiriarm_controllers/lib/eiriarm_controllers/pic
 
 按住左/右 grip 激活对应手臂；松开 grip 时桥接会发布当前测量末端姿态作为保持目标，并重置下一次遥操作基准。`B` 键会临时切到关节位置控制并回到 `readypose`，完成后再切回笛卡尔控制。
 
+腰部模型下，Pico bridge 默认把手柄位置/姿态增量解释在 `torso_link` 局部坐标系，再转换到 `base_footprint` 发布给笛卡尔控制器；这样 `waist_yaw_joint` 旋转后，手柄前后仍对应 torso 前后。TF 查询默认使用 `base_link -> torso_link`，发布 frame 仍是 `base_footprint`。需要临时回到旧的 base/world 增量逻辑时加 `--arm-delta-frame base`。
+
+手臂遥操作平移增量当前默认：`--arm-delta-x-sign 1 --arm-delta-y-sign -1 --arm-delta-z-sign -1`。如果某个平移方向反了，只改对应 delta sign。
+
+手臂末端姿态增量默认保持 roll，反向 pitch/yaw：`--arm-rotation-roll-sign 1 --arm-rotation-pitch-sign -1 --arm-rotation-yaw-sign -1`。如果某个姿态方向反了，只改对应 rotation sign。
+
+腰部 + 双臂低层控制直接启动 `waist_dual_arm` 笛卡尔仿真，再启动 Pico bridge：
+
+```bash
+source install/setup.bash
+ros2 run eiriarm_controllers pico_arm_angle_bridge \
+  --left-tracker-serial PC2310BLH9020707B \
+  --right-tracker-serial PC2310BLH9020740B
+```
+
+这时左手摇杆 X/Y 会基于 `/waist_controller/planar_state` 增量发布 `/waist_controller/planar_target`，驱动 `joint1/joint2` 做 x-z 平面运动，并由 `waist_pitch_joint` 自动补偿 torso pitch。右手摇杆 X/Y 直接发布到 `/waist_controller/yaw_axis` 和 `/waist_controller/pitch_axis`，控制 `waist_yaw_joint` 和 torso pitch。
+
+如果方向反了可加：
+
+```bash
+--waist-planar-x-sign -1
+--waist-planar-z-sign -1
+--waist-yaw-joystick-sign -1
+--waist-pitch-joystick-sign -1
+```
+
 ---
 
 ## 6. 回零

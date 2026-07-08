@@ -6,16 +6,20 @@ import json
 import math
 import select
 import socket
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
 
 import numpy as np
 import rclpy
+import rclpy.time
 from geometry_msgs.msg import PointStamped, PoseStamped
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
-from std_msgs.msg import Bool, String
+from rclpy.utilities import remove_ros_args
+from std_msgs.msg import Bool, Float64, String
+from tf2_ros import Buffer, TransformException, TransformListener
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 
@@ -99,6 +103,37 @@ def quat_angle(q1, q2):
     return 2.0 * math.acos(dot)
 
 
+def rotation_matrix_to_vector(m):
+    m = np.asarray(m, dtype=float)
+    cos_theta = (float(np.trace(m)) - 1.0) * 0.5
+    cos_theta = max(-1.0, min(1.0, cos_theta))
+    theta = math.acos(cos_theta)
+    if theta < 1e-9:
+        return np.zeros(3, dtype=float)
+    axis = np.array([
+        m[2, 1] - m[1, 2],
+        m[0, 2] - m[2, 0],
+        m[1, 0] - m[0, 1],
+    ], dtype=float)
+    axis /= max(1e-12, 2.0 * math.sin(theta))
+    return axis * theta
+
+
+def rotation_vector_to_matrix(v):
+    v = np.asarray(v, dtype=float)
+    theta = float(np.linalg.norm(v))
+    if theta < 1e-9:
+        return np.eye(3)
+    axis = v / theta
+    x, y, z = axis
+    k = np.array([
+        [0.0, -z, y],
+        [z, 0.0, -x],
+        [-y, x, 0.0],
+    ])
+    return np.eye(3) + math.sin(theta) * k + (1.0 - math.cos(theta)) * (k @ k)
+
+
 def pose_msg_to_arrays(msg):
     p = msg.pose.position
     q = msg.pose.orientation
@@ -118,6 +153,8 @@ class ArmState:
     active: bool = False
     ref_robot_pos: np.ndarray | None = None
     ref_robot_quat: np.ndarray | None = None
+    ref_torso_pos: np.ndarray | None = None
+    ref_torso_quat: np.ndarray | None = None
     ref_xr_pos: np.ndarray | None = None
     ref_xr_quat: np.ndarray | None = None
     ref_tracker_pos: np.ndarray | None = None
@@ -138,6 +175,16 @@ class PicoArmAngleBridge(Node):
         self.args = args
         self.axis_map = parse_axis_map(args.axis_map)
         self.tracker_axis_map = parse_axis_map(args.tracker_axis_map)
+        self.arm_delta_sign = np.array([
+            args.arm_delta_x_sign,
+            args.arm_delta_y_sign,
+            args.arm_delta_z_sign,
+        ], dtype=float)
+        self.arm_rotation_sign = np.array([
+            args.arm_rotation_roll_sign,
+            args.arm_rotation_pitch_sign,
+            args.arm_rotation_yaw_sign,
+        ], dtype=float)
         self.hand_scale = args.vr_scale * (args.hand_scale if args.hand_scale is not None else args.scale)
         self.tracker_vector_scale = (
             args.vr_scale *
@@ -147,6 +194,15 @@ class PicoArmAngleBridge(Node):
         self.right = ArmState(selected_tracker_serial=args.right_tracker_serial)
         self.prev_b = False
         self.last_tracker_keys = None
+        self.waist_planar_state = None
+        self.waist_planar_target = None
+        self.last_waist_planar_time = time.monotonic()
+        self.last_planar_state_warn_time = 0.0
+        self.last_planar_debug_time = 0.0
+        self.readypose_active_until = 0.0
+        self.last_tf_warn_time = 0.0
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
 
         self.left_pose_pub = self.create_publisher(PoseStamped, "/cartesian_position_controller/left_target_pose", 10)
         self.right_pose_pub = self.create_publisher(PoseStamped, "/cartesian_position_controller/right_target_pose", 10)
@@ -161,12 +217,16 @@ class PicoArmAngleBridge(Node):
         self.waist_joint_pub = self.create_publisher(JointTrajectory, "/waist_controller/joint_command", 10)
         self.waist_tracker_pub = self.create_publisher(PoseStamped, "/waist_controller/tracker_pose", 10)
         self.waist_grip_pub = self.create_publisher(Bool, "/waist_controller/grip_active", 10)
+        self.waist_pitch_axis_pub = self.create_publisher(Float64, "/waist_controller/pitch_axis", 10)
+        self.waist_yaw_axis_pub = self.create_publisher(Float64, "/waist_controller/yaw_axis", 10)
+        self.waist_planar_pub = self.create_publisher(PointStamped, "/waist_controller/planar_target", 10)
         self.vr_input_status_pub = self.create_publisher(String, "/pico_arm_angle_bridge/vr_input_status", 10)
 
         qos = QoSProfile(depth=1)
         qos.reliability = ReliabilityPolicy.BEST_EFFORT
         self.create_subscription(PoseStamped, "/cartesian_position_controller/left_cartesian_state", self._left_state_cb, qos)
         self.create_subscription(PoseStamped, "/cartesian_position_controller/right_cartesian_state", self._right_state_cb, qos)
+        self.create_subscription(PointStamped, "/waist_controller/planar_state", self._waist_planar_state_cb, qos)
 
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -184,6 +244,16 @@ class PicoArmAngleBridge(Node):
         self.get_logger().info(
             f"vr_scale={args.vr_scale:.3f}, hand_scale={self.hand_scale:.3f}, "
             f"tracker_vector_scale={self.tracker_vector_scale:.3f}")
+        self.get_logger().info(
+            f"arm_delta_sign=({self.arm_delta_sign[0]:.1f},"
+            f"{self.arm_delta_sign[1]:.1f},{self.arm_delta_sign[2]:.1f})")
+        self.get_logger().info(
+            f"arm_rotation_sign=({self.arm_rotation_sign[0]:.1f},"
+            f"{self.arm_rotation_sign[1]:.1f},{self.arm_rotation_sign[2]:.1f})")
+        self.get_logger().info(
+            f"arm_delta_frame={args.arm_delta_frame}, world_frame={args.world_frame}, "
+            f"tf_world_frame={args.tf_world_frame}, "
+            f"torso_frame={args.torso_frame}")
 
     def _left_state_cb(self, msg):
         self.left.robot_pos, self.left.robot_quat = pose_msg_to_arrays(msg)
@@ -191,10 +261,15 @@ class PicoArmAngleBridge(Node):
     def _right_state_cb(self, msg):
         self.right.robot_pos, self.right.robot_quat = pose_msg_to_arrays(msg)
 
+    def _waist_planar_state_cb(self, msg):
+        self.waist_planar_state = np.array([msg.point.x, msg.point.z], dtype=float)
+        if self.waist_planar_target is None:
+            self.waist_planar_target = np.array(self.waist_planar_state, dtype=float)
+
     def _publish_pose(self, pub, pos, quat):
         msg = PoseStamped()
         msg.header.stamp = self.get_clock().now().to_msg()
-        msg.header.frame_id = "base_footprint"
+        msg.header.frame_id = self.args.world_frame
         msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = [float(x) for x in pos]
         msg.pose.orientation.x, msg.pose.orientation.y, msg.pose.orientation.z, msg.pose.orientation.w = [float(x) for x in quat_normalize(quat)]
         pub.publish(msg)
@@ -202,7 +277,7 @@ class PicoArmAngleBridge(Node):
     def _publish_point(self, pub, pos):
         msg = PointStamped()
         msg.header.stamp = self.get_clock().now().to_msg()
-        msg.header.frame_id = "base_footprint"
+        msg.header.frame_id = self.args.world_frame
         msg.point.x, msg.point.y, msg.point.z = [float(x) for x in pos]
         pub.publish(msg)
 
@@ -320,6 +395,8 @@ class PicoArmAngleBridge(Node):
     def _handle_b_button(self, packet):
         b = bool(packet.get("buttons", {}).get("B", False))
         if b and not self.prev_b:
+            self.waist_planar_target = None
+            self.readypose_active_until = time.monotonic() + 4.0
             thread = threading.Thread(target=self._readypose_worker, name="pico_readypose", daemon=True)
             thread.start()
         self.prev_b = b
@@ -342,14 +419,163 @@ class PicoArmAngleBridge(Node):
         q_robot = mat_to_quat(r_robot)
         msg = PoseStamped()
         msg.header.stamp = self.get_clock().now().to_msg()
-        msg.header.frame_id = "base_footprint"
+        msg.header.frame_id = self.args.world_frame
         p_robot = self.axis_map @ pos
         msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = [float(x) for x in p_robot]
         msg.pose.orientation.x, msg.pose.orientation.y, msg.pose.orientation.z, msg.pose.orientation.w = [float(x) for x in q_robot]
         self.waist_tracker_pub.publish(msg)
 
+    def _lookup_torso_transform(self):
+        if self.args.arm_delta_frame != "torso":
+            return None
+        try:
+            tf = self.tf_buffer.lookup_transform(
+                self.args.tf_world_frame,
+                self.args.torso_frame,
+                rclpy.time.Time())
+        except TransformException as exc:
+            now = time.monotonic()
+            if now - self.last_tf_warn_time > 1.0:
+                self.get_logger().warn(
+                    f"Cannot transform {self.args.torso_frame} to "
+                    f"{self.args.tf_world_frame}; falling back to base-frame arm deltas: {exc}")
+                self.last_tf_warn_time = now
+            return None
+
+        t = tf.transform.translation
+        q = tf.transform.rotation
+        pos = np.array([t.x, t.y, t.z], dtype=float)
+        rot = quat_to_mat([q.x, q.y, q.z, q.w])
+        return pos, rot
+
+    def _apply_arm_rotation_sign(self, rotation):
+        rotvec = rotation_matrix_to_vector(rotation)
+        return rotation_vector_to_matrix(rotvec * self.arm_rotation_sign)
+
+    def _controller_axis(self, packet, side, axis_name):
+        ctrl = packet.get("controllers", {}).get(side, {})
+        raw = None
+        for key in ("axis", "joystick", "thumbstick", "thumbstick_axis", "axis2d"):
+            value = ctrl.get(key)
+            if value is not None:
+                raw = value
+                break
+        if raw is None:
+            return 0.0
+        if isinstance(raw, dict):
+            value = raw.get(axis_name, raw.get(axis_name.upper(), 0.0))
+        else:
+            try:
+                index = 0 if axis_name == "x" else 1
+                value = raw[index]
+            except Exception:
+                value = 0.0
+        try:
+            return float(value)
+        except Exception:
+            return 0.0
+
+    def _publish_waist_axis(self, pub, packet, side, axis_name, sign, deadzone):
+        axis = self._controller_axis(
+            packet,
+            side,
+            axis_name)
+        axis *= sign
+        if abs(axis) < deadzone:
+            axis = 0.0
+        msg = Float64()
+        msg.data = float(max(-1.0, min(1.0, axis)))
+        pub.publish(msg)
+
+    def _publish_zero_waist_axes(self):
+        msg = Float64()
+        msg.data = 0.0
+        self.waist_pitch_axis_pub.publish(msg)
+        self.waist_yaw_axis_pub.publish(msg)
+
+    def _handle_waist_joystick(self, packet):
+        self._publish_waist_axis(
+            self.waist_pitch_axis_pub,
+            packet,
+            self.args.waist_pitch_joystick_side,
+            self.args.waist_pitch_joystick_axis,
+            self.args.waist_pitch_joystick_sign,
+            self.args.waist_joystick_deadzone)
+        self._publish_waist_axis(
+            self.waist_yaw_axis_pub,
+            packet,
+            self.args.waist_yaw_joystick_side,
+            self.args.waist_yaw_joystick_axis,
+            self.args.waist_yaw_joystick_sign,
+            self.args.waist_joystick_deadzone)
+
+    def _handle_waist_planar_joystick(self, packet):
+        if not self.args.waist_planar_joystick_enabled:
+            return
+
+        now = time.monotonic()
+        dt = max(0.0, min(0.1, now - self.last_waist_planar_time))
+        self.last_waist_planar_time = now
+
+        x_axis = self._controller_axis(
+            packet,
+            self.args.waist_planar_joystick_side,
+            self.args.waist_planar_x_axis) * self.args.waist_planar_x_sign
+        z_axis = self._controller_axis(
+            packet,
+            self.args.waist_planar_joystick_side,
+            self.args.waist_planar_z_axis) * self.args.waist_planar_z_sign
+
+        if abs(x_axis) < self.args.waist_planar_joystick_deadzone:
+            x_axis = 0.0
+        if abs(z_axis) < self.args.waist_planar_joystick_deadzone:
+            z_axis = 0.0
+        if x_axis == 0.0 and z_axis == 0.0:
+            return
+
+        if self.waist_planar_target is None:
+            if self.waist_planar_state is not None:
+                self.waist_planar_target = np.array(self.waist_planar_state, dtype=float)
+            else:
+                if now - self.last_planar_state_warn_time > 1.0:
+                    self.get_logger().warn("Waiting for /waist_controller/planar_state before using waist planar joystick")
+                    self.last_planar_state_warn_time = now
+                return
+
+        if self.waist_planar_target is None:
+            if now - self.last_planar_state_warn_time > 1.0:
+                self.get_logger().warn("Waiting for /waist_controller/planar_state before using waist planar joystick")
+                self.last_planar_state_warn_time = now
+            return
+
+        target = np.array(self.waist_planar_target, dtype=float)
+        target[0] += x_axis * self.args.waist_planar_speed * dt
+        target[1] += z_axis * self.args.waist_planar_speed * dt
+        target[0] = max(self.args.waist_planar_min_x, min(self.args.waist_planar_max_x, target[0]))
+        target[1] = max(self.args.waist_planar_min_z, min(self.args.waist_planar_max_z, target[1]))
+        self.waist_planar_target = target
+
+        if now - self.last_planar_debug_time > 0.5:
+            state_text = "<none>"
+            if self.waist_planar_state is not None:
+                state_text = f"({self.waist_planar_state[0]:.3f},{self.waist_planar_state[1]:.3f})"
+            self.get_logger().info(
+                f"waist planar joystick axis=({x_axis:.3f},{z_axis:.3f}) "
+                f"target_xz=({target[0]:.3f},{target[1]:.3f}) "
+                f"state_xz={state_text}")
+            self.last_planar_debug_time = now
+
+        msg = PointStamped()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = "base_footprint"
+        msg.point.x = float(target[0])
+        msg.point.y = 0.0
+        msg.point.z = float(target[1])
+        self.waist_planar_pub.publish(msg)
+
     def _readypose_worker(self):
         try:
+            self.readypose_active_until = max(self.readypose_active_until, time.monotonic() + 4.0)
             import subprocess
             subprocess.run(
                 ["ros2", "control", "switch_controllers",
@@ -379,8 +605,9 @@ class PicoArmAngleBridge(Node):
 
             grip_msg = Bool()
             grip_msg.data = False
-            for _ in range(10):
+            for _ in range(30):
                 self.waist_grip_pub.publish(grip_msg)
+                self._publish_zero_waist_axes()
                 self.joint_pub.publish(msg)
                 self.waist_joint_pub.publish(waist_msg)
                 time.sleep(0.05)
@@ -394,6 +621,8 @@ class PicoArmAngleBridge(Node):
             )
             self.left.active = False
             self.right.active = False
+            self.waist_planar_target = None
+            self.readypose_active_until = max(self.readypose_active_until, time.monotonic() + 0.5)
         except Exception as exc:
             self.get_logger().warn(f"readypose failed: {exc}")
 
@@ -413,6 +642,8 @@ class PicoArmAngleBridge(Node):
             arm.active = False
             arm.ref_robot_pos = None
             arm.ref_robot_quat = None
+            arm.ref_torso_pos = None
+            arm.ref_torso_quat = None
             arm.ref_xr_pos = None
             arm.ref_xr_quat = None
             arm.ref_tracker_pos = None
@@ -433,9 +664,11 @@ class PicoArmAngleBridge(Node):
             #   d_ht_robot = R_vr_to_robot * (p_tracker_vr - p_hand_vr)
             # not the tracker displacement since grip activation.
             tracker_vector = self.tracker_axis_map @ (tracker_xr_pos - xr_pos)
+            tracker_vector = tracker_vector * self.arm_delta_sign
             tracker_vector = self._filter_tracker(arm, tracker_vector)
 
-        xr_pos_robot = self.axis_map @ xr_pos
+        xr_pos_robot = (self.axis_map @ xr_pos) * self.arm_delta_sign
+        torso_tf = self._lookup_torso_transform()
 
         if not arm.active:
             self._publish_reset(reset_pub)
@@ -445,6 +678,13 @@ class PicoArmAngleBridge(Node):
             arm.ref_xr_pos = xr_pos_robot
             arm.ref_xr_quat = xr_quat
             arm.ref_tracker_pos = None
+            if torso_tf is not None:
+                torso_pos, torso_rot = torso_tf
+                arm.ref_torso_pos = torso_rot.T @ (arm.ref_robot_pos - torso_pos)
+                arm.ref_torso_quat = mat_to_quat(torso_rot.T @ quat_to_mat(arm.ref_robot_quat))
+            else:
+                arm.ref_torso_pos = None
+                arm.ref_torso_quat = None
             self.get_logger().info(
                 f"{side} grip active; tracker serial="
                 f"{tracker_serial or '<none/missing>'}")
@@ -455,22 +695,37 @@ class PicoArmAngleBridge(Node):
                 return
 
         delta_pos = (xr_pos_robot - arm.ref_xr_pos) * self.hand_scale
-        target_pos = arm.ref_robot_pos + delta_pos
 
         r_delta_xr = quat_to_mat(xr_quat) @ quat_to_mat(arm.ref_xr_quat).T
-        r_delta_robot = self.axis_map @ r_delta_xr @ self.axis_map.T
-        target_quat = mat_to_quat(r_delta_robot @ quat_to_mat(arm.ref_robot_quat))
+        r_delta_control = self.axis_map @ r_delta_xr @ self.axis_map.T
+        r_delta_control = self._apply_arm_rotation_sign(r_delta_control)
+
+        if torso_tf is not None and arm.ref_torso_pos is not None and arm.ref_torso_quat is not None:
+            torso_pos, torso_rot = torso_tf
+            target_pos_torso = arm.ref_torso_pos + delta_pos
+            target_pos = torso_pos + torso_rot @ target_pos_torso
+            target_quat = mat_to_quat(
+                torso_rot @ r_delta_control @ quat_to_mat(arm.ref_torso_quat))
+            tracker_vector_base = None
+            if tracker_vector is not None:
+                tracker_vector_base = torso_rot @ (tracker_vector * self.tracker_vector_scale)
+        else:
+            target_pos = arm.ref_robot_pos + delta_pos
+            target_quat = mat_to_quat(r_delta_control @ quat_to_mat(arm.ref_robot_quat))
+            tracker_vector_base = None
+            if tracker_vector is not None:
+                tracker_vector_base = tracker_vector * self.tracker_vector_scale
 
         self._publish_pose(pose_pub, target_pos, target_quat)
         self._publish_point(hand_pub, target_pos)
 
-        if tracker_vector is not None:
+        if tracker_vector_base is not None:
             # Publish a synthetic robot-frame tracker point. Its absolute
             # position is intentionally anchored at the target hand; only
             # tracker - hand is used by the controller.
             self._publish_point(
                 tracker_pub,
-                target_pos + tracker_vector * self.tracker_vector_scale)
+                target_pos + tracker_vector_base)
 
         self._accept_input_sample(arm, xr_pos_robot, xr_quat, tracker_vector)
         arm.last_grip = grip
@@ -499,7 +754,12 @@ class PicoArmAngleBridge(Node):
             self.last_tracker_keys = tracker_keys
 
         self._handle_b_button(latest)
+        if time.monotonic() < self.readypose_active_until:
+            self._publish_zero_waist_axes()
+            return
         self._handle_waist_tracker(latest)
+        self._handle_waist_joystick(latest)
+        self._handle_waist_planar_joystick(latest)
         self._handle_arm(
             "left", self.left, latest,
             self.left_pose_pub, self.left_hand_pub, self.left_tracker_pub,
@@ -524,10 +784,39 @@ def main():
     parser.add_argument("--grip-threshold", type=float, default=0.9)
     parser.add_argument("--axis-map", default=DEFAULT_AXIS_MAP)
     parser.add_argument("--tracker-axis-map", default=DEFAULT_AXIS_MAP)
+    parser.add_argument("--world-frame", default="base_footprint")
+    parser.add_argument("--tf-world-frame", default="base_link")
+    parser.add_argument("--torso-frame", default="torso_link")
+    parser.add_argument("--arm-delta-frame", choices=["torso", "base"], default="torso")
+    parser.add_argument("--arm-delta-x-sign", type=float, default=1.0)
+    parser.add_argument("--arm-delta-y-sign", type=float, default=-1.0)
+    parser.add_argument("--arm-delta-z-sign", type=float, default=-1.0)
+    parser.add_argument("--arm-rotation-roll-sign", type=float, default=1.0)
+    parser.add_argument("--arm-rotation-pitch-sign", type=float, default=-1.0)
+    parser.add_argument("--arm-rotation-yaw-sign", type=float, default=-1.0)
     parser.add_argument("--left-tracker-serial", default="")
     parser.add_argument("--right-tracker-serial", default="")
     parser.add_argument("--waist-tracker-serial", default="")
     parser.add_argument("--waist-grip-side", choices=["left", "right"], default="right")
+    parser.add_argument("--waist-pitch-joystick-side", choices=["left", "right"], default="right")
+    parser.add_argument("--waist-pitch-joystick-axis", choices=["x", "y"], default="y")
+    parser.add_argument("--waist-pitch-joystick-sign", type=float, default=1.0)
+    parser.add_argument("--waist-yaw-joystick-side", choices=["left", "right"], default="right")
+    parser.add_argument("--waist-yaw-joystick-axis", choices=["x", "y"], default="x")
+    parser.add_argument("--waist-yaw-joystick-sign", type=float, default=1.0)
+    parser.add_argument("--waist-joystick-deadzone", type=float, default=0.15)
+    parser.add_argument("--waist-planar-joystick-enabled", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--waist-planar-joystick-side", choices=["left", "right"], default="left")
+    parser.add_argument("--waist-planar-x-axis", choices=["x", "y"], default="x")
+    parser.add_argument("--waist-planar-z-axis", choices=["x", "y"], default="y")
+    parser.add_argument("--waist-planar-x-sign", type=float, default=1.0)
+    parser.add_argument("--waist-planar-z-sign", type=float, default=1.0)
+    parser.add_argument("--waist-planar-joystick-deadzone", type=float, default=0.15)
+    parser.add_argument("--waist-planar-speed", type=float, default=0.12)
+    parser.add_argument("--waist-planar-min-x", type=float, default=-0.35)
+    parser.add_argument("--waist-planar-max-x", type=float, default=0.65)
+    parser.add_argument("--waist-planar-min-z", type=float, default=-0.10)
+    parser.add_argument("--waist-planar-max-z", type=float, default=0.85)
     parser.add_argument("--vr-jump-guard-enabled", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--max-vr-position-step", type=float, default=0.12)
     parser.add_argument("--max-vr-linear-speed", type=float, default=2.0)
@@ -536,9 +825,9 @@ def main():
     parser.add_argument("--max-tracker-vector-step", type=float, default=0.12)
     parser.add_argument("--max-tracker-vector-speed", type=float, default=2.0)
     parser.add_argument("--vr-reject-log-every", type=int, default=30)
-    args = parser.parse_args()
+    args = parser.parse_args(remove_ros_args(args=sys.argv)[1:])
 
-    rclpy.init()
+    rclpy.init(args=sys.argv)
     node = PicoArmAngleBridge(args)
     try:
         rclpy.spin(node)

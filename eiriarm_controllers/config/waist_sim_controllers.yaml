@@ -120,9 +120,15 @@ waist_position_controller:
     tracker_filter_alpha: 0.35
     yaw_scale: 1.0
     pitch_scale: 1.0
+    joystick_pitch_rate: 0.7
+    joystick_yaw_rate: 0.7
+    joystick_deadzone: 0.08
+    compensate_pitch_on_planar: true
 
     planar_target_topic: "/waist_controller/planar_target"
     planar_state_topic: "/waist_controller/planar_state"
     tracker_pose_topic: "/waist_controller/tracker_pose"
     grip_topic: "/waist_controller/grip_active"
     joint_command_topic: "/waist_controller/joint_command"
+    pitch_axis_topic: "/waist_controller/pitch_axis"
+    yaw_axis_topic: "/waist_controller/yaw_axis"
