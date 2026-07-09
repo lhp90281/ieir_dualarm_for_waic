@@ -38,8 +38,9 @@ Arguments
 ---------
 
   duration         Ramp seconds from current pose to target pose (default 5.0).
-  pose             zero|readypose. readypose sets left/right_joint_3 to
-                   -1.5708 and every other joint to 0.
+  pose             zero|readypose. readypose sets left/right joint_3 to
+                   -60deg, joint_4 to -90deg, joint_6 to -60deg,
+                   and every other joint to 0.
   restore_gravity  true|false. When true (default), restores the previous
                    controller state if this helper activated
                    joint_position_controller after the ramp.
@@ -104,8 +105,8 @@ def generate_launch_description():
             'pose',
             default_value='zero',
             description=(
-                'Target pose. zero: all joints 0. readypose: left/right_joint_3 '
-                'at -1.5708, all other joints 0.'
+                'Target pose. zero: all joints 0. readypose: left/right '
+                'joint_3=-60deg, joint_4=-90deg, joint_6=-60deg, all other joints 0.'
             ),
             choices=['zero', 'readypose'],
         ),

@@ -1,0 +1,63 @@
+controller_manager:
+  ros__parameters:
+    waist_position_controller:
+      type: eiriarm_controllers/WaistPositionController
+
+waist_position_controller:
+  ros__parameters:
+    joints:
+      - joint1
+      - joint2
+      - waist_pitch_joint
+      - waist_yaw_joint
+
+    # 真机钛虎机由 W3WaistHardwareInterface 直接发送位置模式命令；
+    # 这些 kp/kd 只为复用 controller 接口保留，硬件接口不会下发它们。
+    kp_gains: [0.0, 0.0, 0.0, 0.0]
+    kd_gains: [0.0, 0.0, 0.0, 0.0]
+
+    min_positions:
+      - 0.0
+      - 0.0
+      - 0.0
+      - -1.5708
+
+    max_positions:
+      - 2.0944
+      - 2.0944
+      - 3.926991
+      - 1.5708
+
+    max_velocities:
+      - 0.5
+      - 0.5
+      - 0.5
+      - 0.5
+
+    use_startup_positions_on_activate: false
+    startup_positions:
+      - 0.0
+      - 0.0
+      - 0.0
+      - 0.0
+
+    joint1_origin_xz: [0.0084709, 0.057]
+    link1_vector_xz: [-0.41, 0.06]
+    link2_vector_xz: [0.4085, 0.19]
+
+    planar_filter_alpha: 0.35
+    tracker_filter_alpha: 0.35
+    yaw_scale: 1.0
+    pitch_scale: 1.0
+    joystick_pitch_rate: 0.7
+    joystick_yaw_rate: 0.7
+    joystick_deadzone: 0.08
+    compensate_pitch_on_planar: true
+
+    planar_target_topic: "/waist_controller/planar_target"
+    planar_state_topic: "/waist_controller/planar_state"
+    tracker_pose_topic: "/waist_controller/tracker_pose"
+    grip_topic: "/waist_controller/grip_active"
+    joint_command_topic: "/waist_controller/joint_command"
+    pitch_axis_topic: "/waist_controller/pitch_axis"
+    yaw_axis_topic: "/waist_controller/yaw_axis"

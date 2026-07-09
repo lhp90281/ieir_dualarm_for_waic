@@ -29,6 +29,9 @@ cartesian_position_controller:
 
     # Motion smoothing: max joint speed for interpolation (rad/s)
     position_interpolation_speed: 2.0
+    # Cartesian trajectory target sampling rate for
+    # ~/left_target_trajectory and ~/right_target_trajectory.
+    cartesian_interpolation_rate: 50.0
 
     # Near-singularity guard. It warns near thresholds and blocks only commands
     # that move further into the singular direction, so retreat is still allowed.

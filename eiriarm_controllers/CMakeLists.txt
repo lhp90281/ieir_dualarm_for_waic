@@ -18,7 +18,7 @@ find_package(realtime_tools REQUIRED)
 find_package(pinocchio REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(trajectory_msgs REQUIRED)
-find_package(usb2can REQUIRED)
+find_package(w3_robot_bridge REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
 include_directories(include)
@@ -187,7 +187,7 @@ ament_target_dependencies(topic_based_hardware_interface
   sensor_msgs
 )
 
-# DM Hardware Interface (direct usb2can <-> ros2_control)
+# DM Hardware Interface (direct W3 bridge <-> ros2_control)
 add_library(dm_hardware_interface SHARED
   src/dm_hardware_interface.cpp
 )
@@ -206,7 +206,7 @@ ament_target_dependencies(dm_hardware_interface
   rclcpp_lifecycle
   hardware_interface
   pluginlib
-  usb2can
+  w3_robot_bridge
 )
 
 # Export controller plugins
@@ -215,6 +215,25 @@ pluginlib_export_plugin_description_file(controller_interface eiriarm_controller
 # Export hardware interface plugins
 pluginlib_export_plugin_description_file(hardware_interface eiriarm_hardware_interface.xml)
 pluginlib_export_plugin_description_file(hardware_interface dm_hardware_interface.xml)
+pluginlib_export_plugin_description_file(hardware_interface w3_waist_hardware_interface.xml)
+
+# W3 Waist Hardware Interface (Tigertoe can2 position-mode motors)
+add_library(w3_waist_hardware_interface SHARED
+  src/w3_waist_hardware_interface.cpp
+)
+
+target_include_directories(w3_waist_hardware_interface PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+
+ament_target_dependencies(w3_waist_hardware_interface
+  rclcpp
+  rclcpp_lifecycle
+  hardware_interface
+  pluginlib
+  w3_robot_bridge
+)
 
 install(TARGETS 
   gravity_compensation_controller
@@ -224,6 +243,7 @@ install(TARGETS
   cartesian_position_controller_plugin
   topic_based_hardware_interface
   dm_hardware_interface
+  w3_waist_hardware_interface
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin
@@ -243,7 +263,7 @@ target_link_libraries(gripper_controller_node
 ament_target_dependencies(gripper_controller_node
   rclcpp
   std_msgs
-  usb2can
+  w3_robot_bridge
 )
 
 install(TARGETS gripper_controller_node

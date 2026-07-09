@@ -12,8 +12,8 @@ The bringup wrapper `real_robot.launch.py` only forwards the args below to
 this file; it does not start the bridge itself. Run this launch directly only
 if the bridge is already up.
 
-(Single board, two channels: ch1 = left arm, ch2 = right arm. Grippers on
-ch1.id7 / ch2.id7 are NOT exposed to ros2_control here -- they are owned by
+W3 bridge channels: can0/channel 0 = left arm, can1/channel 1 = right arm.
+Grippers on can0.slot7 / can1.slot7 are NOT exposed to ros2_control here -- they are owned by
 the standalone gripper_controller_node.)
 
 Brings up:
@@ -28,7 +28,7 @@ Brings up:
      touching `ros2 control switch_controllers`.
   6. cartesian_position_controller (LOADED for dual-arm mode; ACTIVE iff
      controller:=cartesian_position, otherwise inactive).
-  7. gripper_controller standalone node (talks to ch1.id7 / ch2.id7
+  7. gripper_controller standalone node (talks to can0.slot7 / can1.slot7
      directly, auto-calibrates open->close on startup; toggle with
      gripper:=true|false).
 
@@ -42,12 +42,12 @@ Usage:
   # both arms with the cartesian PD coordinator:
   ros2 launch eiriarm_controllers dual_arm.launch.py controller:=cartesian_position
 
-  # only the left arm (ch1, 7 joints):
+  # only the left arm (can0/channel 0, 7 joints):
   ros2 launch eiriarm_controllers dual_arm.launch.py arms:=left
 
   # custom calibration file:
   ros2 launch eiriarm_controllers dual_arm.launch.py \
-       offsets_yaml:=joint_offsets_dual.yaml
+       offsets_yaml:=/home/lhp/ros2_ws/src/ros2_ws_config/joint_offsets_dual.yaml
 
   # don't start the gripper controller (e.g. when you've swapped grippers):
   ros2 launch eiriarm_controllers dual_arm.launch.py gripper:=false
@@ -174,6 +174,7 @@ def _controllers_yaml(
     friction_model_yaml: str,
     teleop_role: str,
     teleop_gains_yaml: str,
+    include_waist: bool,
 ) -> str:
     """Read the dual-arm controllers yaml, apply runtime path overrides, and
     slice the per-joint arrays for the selected arms when needed.
@@ -193,6 +194,11 @@ def _controllers_yaml(
     gc = cfg.get('gravity_compensation_controller', {}).get('ros__parameters', {})
     if friction_model_yaml:
         gc['friction_model_yaml'] = friction_model_yaml
+    if include_waist:
+        gc['state_joints'] = list(_WAIST_JOINTS)
+        cart = cfg.get('cartesian_position_controller', {}).get('ros__parameters', {})
+        if cart:
+            cart['state_joints'] = list(_WAIST_JOINTS)
 
     if arms != 'dual':
         sl = _ARM_SLICE[arms]
@@ -223,9 +229,16 @@ def _controllers_yaml(
 
 
 _VALID_CONTROLLERS = ('gravity', 'joint_position', 'cartesian_position')
+_VALID_MODELS = ('dual_arm', 'waist_dual_arm')
+_WAIST_JOINTS = ['joint1', 'joint2', 'waist_pitch_joint', 'waist_yaw_joint']
 
 
 def launch_setup(context, *args, **kwargs):
+    model = LaunchConfiguration('model').perform(context).strip().lower()
+    if model not in _VALID_MODELS:
+        raise RuntimeError(f"model must be one of {_VALID_MODELS}; got {model!r}")
+    include_waist = model == 'waist_dual_arm'
+
     arms = LaunchConfiguration('arms').perform(context).strip().lower()
     if arms not in _ARM_SLICE:
         raise RuntimeError(
@@ -253,8 +266,12 @@ def launch_setup(context, *args, **kwargs):
 
     pkg_eiriarm = FindPackageShare('eiriarm_controllers')
 
-    xacro_path = PathJoinSubstitution(
-        [pkg_eiriarm, 'config', 'dual_arm_ros2_control.urdf.xacro'])
+    xacro_name = (
+        'waist_dual_arm_ros2_control.urdf.xacro'
+        if include_waist else
+        'dual_arm_ros2_control.urdf.xacro'
+    )
+    xacro_path = PathJoinSubstitution([pkg_eiriarm, 'config', xacro_name])
 
     # Resolve the source yaml absolute path (FindPackageShare gives a
     # Substitution, we need the string here to read and slice the file).
@@ -275,8 +292,8 @@ def launch_setup(context, *args, **kwargs):
         arms,
         friction_model_yaml,
         teleop_role,
-        teleop_gains_yaml)
-
+        teleop_gains_yaml,
+        include_waist)
     robot_description = {
         'robot_description': ParameterValue(
             Command([
@@ -287,6 +304,11 @@ def launch_setup(context, *args, **kwargs):
             value_type=str,
         )
     }
+    controller_params = [robot_description, controllers_yaml]
+    if include_waist:
+        controller_params.append(os.path.join(
+            FindPackageShare('eiriarm_controllers').perform(context),
+            'config', 'waist_real_controllers.yaml'))
 
     robot_state_publisher = Node(
         package='robot_state_publisher',
@@ -300,7 +322,7 @@ def launch_setup(context, *args, **kwargs):
         package='controller_manager',
         executable='ros2_control_node',
         output='screen',
-        parameters=[robot_description, controllers_yaml],
+        parameters=controller_params,
         remappings=[
             ('/controller_manager/robot_description', '/robot_description'),
         ],
@@ -355,6 +377,14 @@ def launch_setup(context, *args, **kwargs):
         output='screen',
     ))
 
+    if include_waist:
+        nodes.append(Node(
+            package='controller_manager',
+            executable='spawner',
+            arguments=['waist_position_controller', '-c', '/controller_manager'],
+            output='screen',
+        ))
+
     if arms == 'dual':
         cartesian_args = ['cartesian_position_controller', '-c', '/controller_manager']
         if controller != 'cartesian_position':
@@ -369,7 +399,7 @@ def launch_setup(context, *args, **kwargs):
     # the sliced yaml because it is a dual-arm coordinator.
 
     # Gripper controller: standalone node OUTSIDE ros2_control. Talks directly
-    # to /motor/ch1/cmd (left, slot 7) and /motor/ch2/cmd (right, slot 7),
+    # to the W3 bridge (left can0.slot7, right can1.slot7),
     # auto-runs an open->close calibration on startup. Disable in single-arm
     # mode for the OFF channel by tweaking left_enabled / right_enabled in
     # gripper_controller.yaml; here we just toggle the whole node.
@@ -381,7 +411,7 @@ def launch_setup(context, *args, **kwargs):
         if friction_model_yaml:
             gripper_params.append({'friction_model_yaml': friction_model_yaml})
         # Disable the off channel automatically in single-arm mode so we don't
-        # spam /motor/ch{2,1}/cmd for a gripper that isn't physically wired.
+        # command a gripper that isn't physically wired.
         if arms == 'left':
             gripper_params.append({'right_enabled': False})
         elif arms == 'right':
@@ -401,6 +431,12 @@ def launch_setup(context, *args, **kwargs):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(
+            'model',
+            default_value='dual_arm',
+            description="Robot model: 'dual_arm' or 'waist_dual_arm'",
+            choices=list(_VALID_MODELS),
+        ),
+        DeclareLaunchArgument(
             'arms',
             default_value='dual',
             description="Which arm(s) to expose to ros2_control: 'left', 'right' or 'dual'",
@@ -408,7 +444,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'offsets_yaml',
-            default_value='joint_offsets_dual.yaml',
+            default_value='/home/lhp/ros2_ws/src/ros2_ws_config/joint_offsets_dual.yaml',
             description=(
                 'Path to the 14-joint zero/sign calibration YAML. Relative '
                 'paths are resolved from the launch working directory.'
@@ -416,7 +452,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'friction_model_yaml',
-            default_value='friction_model.yaml',
+            default_value='/home/lhp/ros2_ws/src/ros2_ws_config/friction_model.yaml',
             description=(
                 'Path to the friction model YAML. Relative paths are '
                 'resolved from the launch working directory.'

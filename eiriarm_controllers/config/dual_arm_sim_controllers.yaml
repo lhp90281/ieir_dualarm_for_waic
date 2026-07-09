@@ -322,6 +322,9 @@ cartesian_position_controller:
     # at most ~70 Nm of "instantaneous restoring force" demand from the
     # motor, well within DM8009's torque envelope.
     position_interpolation_speed: 1.0
+    # Cartesian trajectory target sampling rate for
+    # ~/left_target_trajectory and ~/right_target_trajectory.
+    cartesian_interpolation_rate: 50.0
 
     # Near-singularity guard. It warns near thresholds and blocks only commands
     # that move further into the singular direction, so retreat is still allowed.

@@ -88,9 +88,9 @@ gravity_compensation_controller:
     # Reuses friction_model.yaml identified on the small arm; same motor
     # families, parameters generalize across instances of the same family.
     friction_compensation_enabled: true
-    # Runtime launch files override this with an absolute path resolved from
-    # friction_model_yaml:=...; keep the checked-in default portable.
-    friction_model_yaml: "friction_model.yaml"
+    # Runtime launch files also override this explicitly; keep this direct
+    # controller YAML path aligned with the workspace config package.
+    friction_model_yaml: "/home/lhp/ros2_ws/src/ros2_ws_config/friction_model.yaml"
     # motor_types must be in the same order as 'joints' above.
     motor_types:
       - DM8009     # left_joint_0
@@ -327,6 +327,9 @@ cartesian_position_controller:
     # at most ~70 Nm of "instantaneous restoring force" demand from the
     # motor, well within DM8009's torque envelope.
     position_interpolation_speed: 1.0
+    # Cartesian trajectory target sampling rate for
+    # ~/left_target_trajectory and ~/right_target_trajectory.
+    cartesian_interpolation_rate: 50.0
 
     # Near-singularity guard. It warns near thresholds and blocks only commands
     # that move further into the singular direction, so retreat is still allowed.

@@ -84,6 +84,7 @@ controller_interface::CallbackReturn CartesianPositionControllerPlugin::on_init(
     auto_declare<double>("ik_damping", 1e-3);
     auto_declare<double>("ik_dt", 1.0);
     auto_declare<double>("position_interpolation_speed", 2.0);
+    auto_declare<double>("cartesian_interpolation_rate", 50.0);
     auto_declare<bool>("singularity_detection_enabled", true);
     auto_declare<bool>("singularity_protection_enabled", true);
     auto_declare<double>("arm_straight_min_bend_angle", 0.20);
@@ -128,6 +129,8 @@ controller_interface::CallbackReturn CartesianPositionControllerPlugin::on_confi
   ik_damping_ = get_node()->get_parameter("ik_damping").as_double();
   ik_dt_ = get_node()->get_parameter("ik_dt").as_double();
   position_interpolation_speed_ = get_node()->get_parameter("position_interpolation_speed").as_double();
+  cartesian_interpolation_rate_ =
+    get_node()->get_parameter("cartesian_interpolation_rate").as_double();
   singularity_detection_enabled_ =
     get_node()->get_parameter("singularity_detection_enabled").as_bool();
   singularity_protection_enabled_ =
@@ -182,6 +185,11 @@ controller_interface::CallbackReturn CartesianPositionControllerPlugin::on_confi
     RCLCPP_ERROR(get_node()->get_logger(),
                  "Invalid arm-angle parameters: alpha in [0,1], damping/max_qdot >=0, min_axis_norm >0 required");
     return controller_interface::CallbackReturn::ERROR;
+  }
+  if (cartesian_interpolation_rate_ <= 0.0) {
+    RCLCPP_WARN(get_node()->get_logger(),
+                "cartesian_interpolation_rate <= 0; clamping to 50 Hz");
+    cartesian_interpolation_rate_ = 50.0;
   }
   if (arm_straight_min_bend_angle_ < 0.0 || ik_min_singular_value_ < 0.0) {
     RCLCPP_ERROR(get_node()->get_logger(),
@@ -366,6 +374,34 @@ controller_interface::CallbackReturn CartesianPositionControllerPlugin::on_confi
       this->rightTargetCallback(msg);
     });
 
+  left_target_trajectory_sub_ =
+    get_node()->create_subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>(
+    "~/left_target_trajectory", 10,
+    [this](const trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr msg) {
+      this->leftTargetTrajectoryCallback(msg);
+    });
+
+  right_target_trajectory_sub_ =
+    get_node()->create_subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>(
+    "~/right_target_trajectory", 10,
+    [this](const trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr msg) {
+      this->rightTargetTrajectoryCallback(msg);
+    });
+
+  left_delta_trajectory_sub_ =
+    get_node()->create_subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>(
+    "~/left_delta_trajectory", 10,
+    [this](const trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr msg) {
+      this->leftDeltaTrajectoryCallback(msg);
+    });
+
+  right_delta_trajectory_sub_ =
+    get_node()->create_subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>(
+    "~/right_delta_trajectory", 10,
+    [this](const trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr msg) {
+      this->rightDeltaTrajectoryCallback(msg);
+    });
+
   left_hand_point_sub_ = get_node()->create_subscription<geometry_msgs::msg::PointStamped>(
     "~/left_hand_point", 10,
     [this](const geometry_msgs::msg::PointStamped::SharedPtr msg) {
@@ -441,6 +477,11 @@ controller_interface::CallbackReturn CartesianPositionControllerPlugin::on_confi
   auto empty_msg = std::make_shared<geometry_msgs::msg::PoseStamped>();
   rt_left_target_.writeFromNonRT(empty_msg);
   rt_right_target_.writeFromNonRT(empty_msg);
+  auto empty_traj_msg = std::make_shared<trajectory_msgs::msg::MultiDOFJointTrajectory>();
+  rt_left_target_trajectory_.writeFromNonRT(empty_traj_msg);
+  rt_right_target_trajectory_.writeFromNonRT(empty_traj_msg);
+  rt_left_delta_trajectory_.writeFromNonRT(empty_traj_msg);
+  rt_right_delta_trajectory_.writeFromNonRT(empty_traj_msg);
   auto empty_point_msg = std::make_shared<geometry_msgs::msg::PointStamped>();
   rt_left_hand_point_.writeFromNonRT(empty_point_msg);
   rt_right_hand_point_.writeFromNonRT(empty_point_msg);
@@ -486,8 +527,14 @@ controller_interface::CallbackReturn CartesianPositionControllerPlugin::on_activ
   homing_right_ = false;
   left_target_pending_ = false;
   right_target_pending_ = false;
+  left_target_trajectory_pending_ = false;
+  right_target_trajectory_pending_ = false;
+  left_delta_trajectory_pending_ = false;
+  right_delta_trajectory_pending_ = false;
   left_arm_angle_pending_ = false;
   right_arm_angle_pending_ = false;
+  left_cartesian_interpolation_.active = false;
+  right_cartesian_interpolation_.active = false;
   left_has_last_rd_ = false;
   right_has_last_rd_ = false;
   left_has_arm_angle_baseline_ = false;
@@ -496,6 +543,14 @@ controller_interface::CallbackReturn CartesianPositionControllerPlugin::on_activ
   right_filtered_e_phi_ = 0.0;
   left_target_seq_consumed_ = left_target_seq_.load(std::memory_order_relaxed);
   right_target_seq_consumed_ = right_target_seq_.load(std::memory_order_relaxed);
+  left_target_trajectory_seq_consumed_ =
+    left_target_trajectory_seq_.load(std::memory_order_relaxed);
+  right_target_trajectory_seq_consumed_ =
+    right_target_trajectory_seq_.load(std::memory_order_relaxed);
+  left_delta_trajectory_seq_consumed_ =
+    left_delta_trajectory_seq_.load(std::memory_order_relaxed);
+  right_delta_trajectory_seq_consumed_ =
+    right_delta_trajectory_seq_.load(std::memory_order_relaxed);
   left_arm_angle_seq_consumed_ = left_arm_angle_seq_.load(std::memory_order_relaxed);
   right_arm_angle_seq_consumed_ = right_arm_angle_seq_.load(std::memory_order_relaxed);
 
@@ -544,6 +599,13 @@ controller_interface::CallbackReturn CartesianPositionControllerPlugin::on_deact
 void CartesianPositionControllerPlugin::leftTargetCallback(
   const geometry_msgs::msg::PoseStamped::SharedPtr msg)
 {
+  left_cartesian_interpolation_.active = false;
+  left_target_trajectory_pending_ = false;
+  left_target_trajectory_seq_consumed_ =
+    left_target_trajectory_seq_.load(std::memory_order_relaxed);
+  left_delta_trajectory_pending_ = false;
+  left_delta_trajectory_seq_consumed_ =
+    left_delta_trajectory_seq_.load(std::memory_order_relaxed);
   rt_left_target_.writeFromNonRT(msg);
   left_target_received_ = true;
   left_target_pending_ = true;
@@ -553,10 +615,61 @@ void CartesianPositionControllerPlugin::leftTargetCallback(
 void CartesianPositionControllerPlugin::rightTargetCallback(
   const geometry_msgs::msg::PoseStamped::SharedPtr msg)
 {
+  right_cartesian_interpolation_.active = false;
+  right_target_trajectory_pending_ = false;
+  right_target_trajectory_seq_consumed_ =
+    right_target_trajectory_seq_.load(std::memory_order_relaxed);
+  right_delta_trajectory_pending_ = false;
+  right_delta_trajectory_seq_consumed_ =
+    right_delta_trajectory_seq_.load(std::memory_order_relaxed);
   rt_right_target_.writeFromNonRT(msg);
   right_target_received_ = true;
   right_target_pending_ = true;
   right_target_seq_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void CartesianPositionControllerPlugin::leftTargetTrajectoryCallback(
+  const trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr msg)
+{
+  rt_left_target_trajectory_.writeFromNonRT(msg);
+  left_delta_trajectory_pending_ = false;
+  left_delta_trajectory_seq_consumed_ =
+    left_delta_trajectory_seq_.load(std::memory_order_relaxed);
+  left_target_trajectory_pending_ = true;
+  left_target_trajectory_seq_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void CartesianPositionControllerPlugin::rightTargetTrajectoryCallback(
+  const trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr msg)
+{
+  rt_right_target_trajectory_.writeFromNonRT(msg);
+  right_delta_trajectory_pending_ = false;
+  right_delta_trajectory_seq_consumed_ =
+    right_delta_trajectory_seq_.load(std::memory_order_relaxed);
+  right_target_trajectory_pending_ = true;
+  right_target_trajectory_seq_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void CartesianPositionControllerPlugin::leftDeltaTrajectoryCallback(
+  const trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr msg)
+{
+  rt_left_delta_trajectory_.writeFromNonRT(msg);
+  left_target_trajectory_pending_ = false;
+  left_target_trajectory_seq_consumed_ =
+    left_target_trajectory_seq_.load(std::memory_order_relaxed);
+  left_delta_trajectory_pending_ = true;
+  left_delta_trajectory_seq_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void CartesianPositionControllerPlugin::rightDeltaTrajectoryCallback(
+  const trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr msg)
+{
+  rt_right_delta_trajectory_.writeFromNonRT(msg);
+  right_target_trajectory_pending_ = false;
+  right_target_trajectory_seq_consumed_ =
+    right_target_trajectory_seq_.load(std::memory_order_relaxed);
+  right_delta_trajectory_pending_ = true;
+  right_delta_trajectory_seq_.fetch_add(1, std::memory_order_relaxed);
 }
 
 void CartesianPositionControllerPlugin::leftHandPointCallback(
@@ -720,6 +833,190 @@ bool CartesianPositionControllerPlugin::pointMsgToRootVector(
   }
   root_point = root_T_frame.act(Eigen::Vector3d(msg.point.x, msg.point.y, msg.point.z));
   return true;
+}
+
+bool CartesianPositionControllerPlugin::trajectoryGoalToRootSE3(
+  const trajectory_msgs::msg::MultiDOFJointTrajectory& msg,
+  pinocchio::SE3& root_T_goal,
+  double& duration_sec)
+{
+  if (msg.points.empty()) {
+    RCLCPP_WARN(get_node()->get_logger(),
+                "Cartesian target trajectory is empty; ignoring");
+    return false;
+  }
+
+  const auto& point = msg.points.front();
+  if (point.transforms.empty()) {
+    RCLCPP_WARN(get_node()->get_logger(),
+                "Cartesian target trajectory point has no transform; ignoring");
+    return false;
+  }
+
+  const auto& tf = point.transforms.front();
+  geometry_msgs::msg::PoseStamped pose;
+  pose.header = msg.header;
+  pose.pose.position.x = tf.translation.x;
+  pose.pose.position.y = tf.translation.y;
+  pose.pose.position.z = tf.translation.z;
+  pose.pose.orientation = tf.rotation;
+
+  duration_sec =
+    static_cast<double>(point.time_from_start.sec) +
+    static_cast<double>(point.time_from_start.nanosec) * 1.0e-9;
+  if (duration_sec < 0.0) {
+    duration_sec = 0.0;
+  }
+  return poseMsgToRootSE3(pose, root_T_goal);
+}
+
+bool CartesianPositionControllerPlugin::deltaTrajectoryGoalToRootSE3(
+  const trajectory_msgs::msg::MultiDOFJointTrajectory& msg,
+  int ee_frame_id,
+  const std::string& ee_frame_name,
+  pinocchio::SE3& root_T_goal,
+  double& duration_sec)
+{
+  if (msg.points.empty()) {
+    RCLCPP_WARN(get_node()->get_logger(),
+                "Cartesian delta trajectory is empty; ignoring");
+    return false;
+  }
+
+  const auto& point = msg.points.front();
+  if (point.transforms.empty()) {
+    RCLCPP_WARN(get_node()->get_logger(),
+                "Cartesian delta trajectory point has no transform; ignoring");
+    return false;
+  }
+
+  duration_sec =
+    static_cast<double>(point.time_from_start.sec) +
+    static_cast<double>(point.time_from_start.nanosec) * 1.0e-9;
+  if (duration_sec < 0.0) {
+    duration_sec = 0.0;
+  }
+
+  pinocchio::SE3 root_T_ee;
+  try {
+    root_T_ee = dynamics_->computeFK(ee_frame_id);
+  } catch (const std::exception& e) {
+    RCLCPP_WARN_THROTTLE(get_node()->get_logger(), *get_node()->get_clock(), 2000,
+                         "Cannot start Cartesian delta interpolation; FK failed: %s", e.what());
+    return false;
+  }
+
+  const auto& tf = point.transforms.front();
+  Eigen::Quaterniond q_delta(
+    tf.rotation.w,
+    tf.rotation.x,
+    tf.rotation.y,
+    tf.rotation.z);
+  if (q_delta.norm() < 1.0e-6) {
+    q_delta = Eigen::Quaterniond::Identity();
+  } else {
+    q_delta.normalize();
+  }
+
+  const Eigen::Vector3d frame_delta_p(
+    tf.translation.x,
+    tf.translation.y,
+    tf.translation.z);
+
+  pinocchio::SE3 root_T_delta_frame;
+  const std::string delta_frame = normalizeFrameId(msg.header.frame_id);
+  const std::string ee_frame = normalizeFrameId(ee_frame_name);
+  if (delta_frame.empty() ||
+      delta_frame == "ee" ||
+      delta_frame == "tool" ||
+      delta_frame == ee_frame) {
+    root_T_delta_frame = root_T_ee;
+  } else if (!framePoseInRoot(delta_frame, root_T_delta_frame)) {
+    return false;
+  }
+
+  const Eigen::Matrix3d root_R_frame = root_T_delta_frame.rotation();
+  const Eigen::Matrix3d root_R_delta =
+    root_R_frame * q_delta.toRotationMatrix() * root_R_frame.transpose();
+
+  root_T_goal = pinocchio::SE3(
+    root_R_delta * root_T_ee.rotation(),
+    root_T_ee.translation() + root_R_frame * frame_delta_p);
+  return true;
+}
+
+bool CartesianPositionControllerPlugin::startCartesianInterpolation(
+  CartesianInterpolation& interpolation,
+  int ee_frame_id,
+  const pinocchio::SE3& root_T_goal,
+  double duration_sec,
+  const rclcpp::Time& now)
+{
+  try {
+    interpolation.root_T_start = dynamics_->computeFK(ee_frame_id);
+  } catch (const std::exception& e) {
+    RCLCPP_WARN_THROTTLE(get_node()->get_logger(), *get_node()->get_clock(), 2000,
+                         "Cannot start Cartesian interpolation; FK failed: %s", e.what());
+    interpolation.active = false;
+    return false;
+  }
+
+  interpolation.root_T_goal = root_T_goal;
+  interpolation.duration_sec = std::max(0.0, duration_sec);
+  interpolation.start_time_sec = now.seconds();
+  interpolation.next_sample_time_sec = now.seconds();
+  interpolation.active = true;
+  return true;
+}
+
+geometry_msgs::msg::PoseStamped::SharedPtr
+CartesianPositionControllerPlugin::sampleCartesianInterpolation(
+  CartesianInterpolation& interpolation,
+  const rclcpp::Time& now)
+{
+  if (!interpolation.active) {
+    return nullptr;
+  }
+
+  const double now_sec = now.seconds();
+  const double sample_period = 1.0 / std::max(1.0, cartesian_interpolation_rate_);
+  if (now_sec + 1.0e-9 < interpolation.next_sample_time_sec) {
+    return nullptr;
+  }
+
+  double alpha = 1.0;
+  if (interpolation.duration_sec > 1.0e-9) {
+    alpha = (now_sec - interpolation.start_time_sec) / interpolation.duration_sec;
+    alpha = std::max(0.0, std::min(1.0, alpha));
+  }
+
+  const Eigen::Vector3d p =
+    (1.0 - alpha) * interpolation.root_T_start.translation() +
+    alpha * interpolation.root_T_goal.translation();
+
+  Eigen::Quaterniond q0(interpolation.root_T_start.rotation());
+  Eigen::Quaterniond q1(interpolation.root_T_goal.rotation());
+  q0.normalize();
+  q1.normalize();
+  const Eigen::Quaterniond q = q0.slerp(alpha, q1).normalized();
+
+  auto msg = std::make_shared<geometry_msgs::msg::PoseStamped>();
+  msg->header.stamp = now;
+  msg->header.frame_id = "base_footprint";
+  msg->pose.position.x = p.x();
+  msg->pose.position.y = p.y();
+  msg->pose.position.z = p.z();
+  msg->pose.orientation.x = q.x();
+  msg->pose.orientation.y = q.y();
+  msg->pose.orientation.z = q.z();
+  msg->pose.orientation.w = q.w();
+
+  if (alpha >= 1.0 - 1.0e-9) {
+    interpolation.active = false;
+  } else {
+    interpolation.next_sample_time_sec = now_sec + sample_period;
+  }
+  return msg;
 }
 
 CartesianPositionControllerPlugin::ArmAngleReference
@@ -1016,7 +1313,7 @@ bool CartesianPositionControllerPlugin::publishSingularityDiagnostics(
 }
 
 controller_interface::return_type CartesianPositionControllerPlugin::update(
-  const rclcpp::Time & /*time*/, const rclcpp::Duration & period)
+  const rclcpp::Time & time, const rclcpp::Duration & period)
 {
   double dt = period.seconds();
   if (dt <= 0.0) dt = 0.002;  // fallback
@@ -1193,25 +1490,125 @@ controller_interface::return_type CartesianPositionControllerPlugin::update(
   // Update dynamics state for IK computations
   dynamics_->updateState(q_, v_);
 
+  const uint64_t left_traj_seq =
+    left_target_trajectory_seq_.load(std::memory_order_relaxed);
+  auto left_traj_msg = rt_left_target_trajectory_.readFromRT();
+  if (!homing_left_ && left_target_trajectory_pending_ &&
+      left_traj_seq != left_target_trajectory_seq_consumed_ &&
+      left_traj_msg && (*left_traj_msg)) {
+    pinocchio::SE3 root_T_goal = pinocchio::SE3::Identity();
+    double duration_sec = 0.0;
+    if (trajectoryGoalToRootSE3(**left_traj_msg, root_T_goal, duration_sec) &&
+        startCartesianInterpolation(
+          left_cartesian_interpolation_, left_frame_id_, root_T_goal, duration_sec, time)) {
+      left_target_received_ = true;
+      left_target_pending_ = false;
+      left_target_seq_consumed_ = left_target_seq_.load(std::memory_order_relaxed);
+      RCLCPP_INFO(get_node()->get_logger(),
+                  "Started left Cartesian interpolation: duration %.3fs @ %.1f Hz",
+                  duration_sec, cartesian_interpolation_rate_);
+    }
+    left_target_trajectory_seq_consumed_ = left_traj_seq;
+    left_target_trajectory_pending_ = false;
+  }
+
+  const uint64_t left_delta_seq =
+    left_delta_trajectory_seq_.load(std::memory_order_relaxed);
+  auto left_delta_msg = rt_left_delta_trajectory_.readFromRT();
+  if (!homing_left_ && left_delta_trajectory_pending_ &&
+      left_delta_seq != left_delta_trajectory_seq_consumed_ &&
+      left_delta_msg && (*left_delta_msg)) {
+    pinocchio::SE3 root_T_goal = pinocchio::SE3::Identity();
+    double duration_sec = 0.0;
+    if (deltaTrajectoryGoalToRootSE3(
+          **left_delta_msg, left_frame_id_, left_ee_frame_, root_T_goal, duration_sec) &&
+        startCartesianInterpolation(
+          left_cartesian_interpolation_, left_frame_id_, root_T_goal, duration_sec, time)) {
+      left_target_received_ = true;
+      left_target_pending_ = false;
+      left_target_seq_consumed_ = left_target_seq_.load(std::memory_order_relaxed);
+      RCLCPP_INFO(get_node()->get_logger(),
+                  "Started left Cartesian delta interpolation: duration %.3fs @ %.1f Hz",
+                  duration_sec, cartesian_interpolation_rate_);
+    }
+    left_delta_trajectory_seq_consumed_ = left_delta_seq;
+    left_delta_trajectory_pending_ = false;
+  }
+
+  const uint64_t right_traj_seq =
+    right_target_trajectory_seq_.load(std::memory_order_relaxed);
+  auto right_traj_msg = rt_right_target_trajectory_.readFromRT();
+  if (!homing_right_ && right_target_trajectory_pending_ &&
+      right_traj_seq != right_target_trajectory_seq_consumed_ &&
+      right_traj_msg && (*right_traj_msg)) {
+    pinocchio::SE3 root_T_goal = pinocchio::SE3::Identity();
+    double duration_sec = 0.0;
+    if (trajectoryGoalToRootSE3(**right_traj_msg, root_T_goal, duration_sec) &&
+        startCartesianInterpolation(
+          right_cartesian_interpolation_, right_frame_id_, root_T_goal, duration_sec, time)) {
+      right_target_received_ = true;
+      right_target_pending_ = false;
+      right_target_seq_consumed_ = right_target_seq_.load(std::memory_order_relaxed);
+      RCLCPP_INFO(get_node()->get_logger(),
+                  "Started right Cartesian interpolation: duration %.3fs @ %.1f Hz",
+                  duration_sec, cartesian_interpolation_rate_);
+    }
+    right_target_trajectory_seq_consumed_ = right_traj_seq;
+    right_target_trajectory_pending_ = false;
+  }
+
+  const uint64_t right_delta_seq =
+    right_delta_trajectory_seq_.load(std::memory_order_relaxed);
+  auto right_delta_msg = rt_right_delta_trajectory_.readFromRT();
+  if (!homing_right_ && right_delta_trajectory_pending_ &&
+      right_delta_seq != right_delta_trajectory_seq_consumed_ &&
+      right_delta_msg && (*right_delta_msg)) {
+    pinocchio::SE3 root_T_goal = pinocchio::SE3::Identity();
+    double duration_sec = 0.0;
+    if (deltaTrajectoryGoalToRootSE3(
+          **right_delta_msg, right_frame_id_, right_ee_frame_, root_T_goal, duration_sec) &&
+        startCartesianInterpolation(
+          right_cartesian_interpolation_, right_frame_id_, root_T_goal, duration_sec, time)) {
+      right_target_received_ = true;
+      right_target_pending_ = false;
+      right_target_seq_consumed_ = right_target_seq_.load(std::memory_order_relaxed);
+      RCLCPP_INFO(get_node()->get_logger(),
+                  "Started right Cartesian delta interpolation: duration %.3fs @ %.1f Hz",
+                  duration_sec, cartesian_interpolation_rate_);
+    }
+    right_delta_trajectory_seq_consumed_ = right_delta_seq;
+    right_delta_trajectory_pending_ = false;
+  }
+
   // Process left arm target
   const uint64_t left_seq = left_target_seq_.load(std::memory_order_relaxed);
   const uint64_t left_arm_seq = left_arm_angle_seq_.load(std::memory_order_relaxed);
   auto left_msg = rt_left_target_.readFromRT();
+  auto left_interpolated_msg =
+    sampleCartesianInterpolation(left_cartesian_interpolation_, time);
+  geometry_msgs::msg::PoseStamped::SharedPtr left_selected_msg;
+  if (left_interpolated_msg) {
+    left_selected_msg = left_interpolated_msg;
+  } else if (left_msg && (*left_msg)) {
+    left_selected_msg = *left_msg;
+  }
   auto left_hand_msg = rt_left_hand_point_.readFromRT();
   auto left_tracker_msg = rt_left_tracker_point_.readFromRT();
-  const bool new_left_target =
-    left_msg && (*left_msg) && left_target_received_ &&
+  const bool new_left_direct_target =
+    left_selected_msg && !left_interpolated_msg && left_target_received_ &&
     left_target_pending_ && left_seq != left_target_seq_consumed_;
+  const bool new_left_interpolated_target = static_cast<bool>(left_interpolated_msg);
+  const bool new_left_target = new_left_direct_target || new_left_interpolated_target;
   const bool new_left_arm_angle =
     enable_arm_angle_control_ && left_arm_angle_pending_ &&
     left_arm_seq != left_arm_angle_seq_consumed_;
   if (!homing_left_ &&
-      left_msg && (*left_msg) && left_target_received_ &&
+      left_selected_msg && left_target_received_ &&
       (new_left_target || new_left_arm_angle)) {
     pinocchio::SE3 target_pose = pinocchio::SE3::Identity();
-    const bool target_pose_valid = poseMsgToRootSE3(**left_msg, target_pose);
+    const bool target_pose_valid = poseMsgToRootSE3(*left_selected_msg, target_pose);
     if (!target_pose_valid) {
-      if (new_left_target) {
+      if (new_left_direct_target) {
         left_target_seq_consumed_ = left_seq;
         left_target_pending_ = false;
       }
@@ -1271,7 +1668,7 @@ controller_interface::return_type CartesianPositionControllerPlugin::update(
           }
         }
       }
-      if (new_left_target) {
+      if (new_left_direct_target) {
         left_target_seq_consumed_ = left_seq;
         left_target_pending_ = false;
       }
@@ -1289,21 +1686,31 @@ controller_interface::return_type CartesianPositionControllerPlugin::update(
   const uint64_t right_seq = right_target_seq_.load(std::memory_order_relaxed);
   const uint64_t right_arm_seq = right_arm_angle_seq_.load(std::memory_order_relaxed);
   auto right_msg = rt_right_target_.readFromRT();
+  auto right_interpolated_msg =
+    sampleCartesianInterpolation(right_cartesian_interpolation_, time);
+  geometry_msgs::msg::PoseStamped::SharedPtr right_selected_msg;
+  if (right_interpolated_msg) {
+    right_selected_msg = right_interpolated_msg;
+  } else if (right_msg && (*right_msg)) {
+    right_selected_msg = *right_msg;
+  }
   auto right_hand_msg = rt_right_hand_point_.readFromRT();
   auto right_tracker_msg = rt_right_tracker_point_.readFromRT();
-  const bool new_right_target =
-    right_msg && (*right_msg) && right_target_received_ &&
+  const bool new_right_direct_target =
+    right_selected_msg && !right_interpolated_msg && right_target_received_ &&
     right_target_pending_ && right_seq != right_target_seq_consumed_;
+  const bool new_right_interpolated_target = static_cast<bool>(right_interpolated_msg);
+  const bool new_right_target = new_right_direct_target || new_right_interpolated_target;
   const bool new_right_arm_angle =
     enable_arm_angle_control_ && right_arm_angle_pending_ &&
     right_arm_seq != right_arm_angle_seq_consumed_;
   if (!homing_right_ &&
-      right_msg && (*right_msg) && right_target_received_ &&
+      right_selected_msg && right_target_received_ &&
       (new_right_target || new_right_arm_angle)) {
     pinocchio::SE3 target_pose = pinocchio::SE3::Identity();
-    const bool target_pose_valid = poseMsgToRootSE3(**right_msg, target_pose);
+    const bool target_pose_valid = poseMsgToRootSE3(*right_selected_msg, target_pose);
     if (!target_pose_valid) {
-      if (new_right_target) {
+      if (new_right_direct_target) {
         right_target_seq_consumed_ = right_seq;
         right_target_pending_ = false;
       }
@@ -1363,7 +1770,7 @@ controller_interface::return_type CartesianPositionControllerPlugin::update(
           }
         }
       }
-      if (new_right_target) {
+      if (new_right_direct_target) {
         right_target_seq_consumed_ = right_seq;
         right_target_pending_ = false;
       }

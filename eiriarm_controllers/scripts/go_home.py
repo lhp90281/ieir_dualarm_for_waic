@@ -25,7 +25,8 @@ Examples:
     # default: 5s ramp to q=0, restore gravity comp
     ros2 run eiriarm_controllers go_home
 
-    # avoid the straight-arm singularity: left/right_joint_3 = -1.5708
+    # avoid the straight-arm singularity:
+    # left/right_joint_3=-60deg, joint_4=-90deg, joint_6=-60deg
     ros2 run eiriarm_controllers go_home --pose readypose
 
     # slow 8s ramp; leave joint_position_controller active for the next
@@ -38,6 +39,7 @@ Examples:
         left_joint_4 left_joint_5 left_joint_6
 """
 import argparse
+import math
 import signal
 import sys
 import time
@@ -165,7 +167,11 @@ def target_position_for_joint(joint_name, pose_name):
         return 0.0
     if pose_name == 'readypose':
         if joint_name in ('left_joint_3', 'right_joint_3'):
-            return -1.5708
+            return math.radians(-60.0)
+        if joint_name in ('left_joint_4', 'right_joint_4'):
+            return math.radians(-90.0)
+        if joint_name in ('left_joint_6', 'right_joint_6'):
+            return math.radians(-60.0)
         return 0.0
     raise ValueError(f"unknown pose '{pose_name}'")
 
@@ -201,7 +207,8 @@ def main():
                    help='ramp seconds from current pose to target pose (default 5.0)')
     p.add_argument('--pose', choices=('zero', 'readypose'), default='zero',
                    help='target pose: zero -> all joints 0; readypose -> '
-                        'left/right_joint_3=-1.5708, all other joints 0')
+                        'left/right joint_3=-60deg, joint_4=-90deg, '
+                        'joint_6=-60deg, all other joints 0')
     p.add_argument('--position-controller', default='joint_position_controller',
                    help='controller to drive the ramp '
                         '(default joint_position_controller)')

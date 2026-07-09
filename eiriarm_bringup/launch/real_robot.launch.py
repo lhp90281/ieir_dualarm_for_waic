@@ -3,14 +3,14 @@
 Control-side launch for the EiriArm dual 7-DoF robot on REAL hardware.
 
 This launch starts ONLY the ros2_control / controllers / gripper side of
-the stack. The USB-CAN bridge (usb2can_node + dm_motor_bridge) is
+the stack. The W3 CAN bridge (w3_robot_bridge_node) is
 intentionally NOT included here; it lives in `bridge.launch.py` and is
 meant to run in its own terminal so its serial-IO chatter does not drown
 out the controller logs.
 
 Two-terminal workflow:
 
-  # terminal 1 -- CAN bridge
+  # terminal 1 -- W3 CAN bridge
   ros2 launch eiriarm_bringup bridge.launch.py
 
   # terminal 2 -- controllers (this file)
@@ -38,7 +38,7 @@ Common invocations
   # Both arms with the cartesian PD coordinator:
   ros2 launch eiriarm_bringup real_robot.launch.py controller:=cartesian_position
 
-  # Single-arm bring-up (e.g. left only -- ch1):
+  # Single-arm bring-up (e.g. left only -- can0 / W3 channel 0):
   ros2 launch eiriarm_bringup real_robot.launch.py arms:=left
 
   # No gripper (e.g. swapped end-effector):
@@ -46,7 +46,7 @@ Common invocations
 
   # Custom calibration file:
   ros2 launch eiriarm_bringup real_robot.launch.py \
-       offsets_yaml:=joint_offsets_dual.yaml
+       offsets_yaml:=/home/lhp/ros2_ws/src/ros2_ws_config/joint_offsets_dual.yaml
 
 Argument summary
 ----------------
@@ -81,6 +81,12 @@ from launch_ros.substitutions import FindPackageShare
 def generate_launch_description():
     args = [
         DeclareLaunchArgument(
+            'model',
+            default_value='waist_dual_arm',
+            description="Robot model: 'dual_arm' or 'waist_dual_arm'",
+            choices=['dual_arm', 'waist_dual_arm'],
+        ),
+        DeclareLaunchArgument(
             'arms',
             default_value='dual',
             description="Which arm(s) to expose to ros2_control: 'left', 'right' or 'dual'",
@@ -104,7 +110,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'offsets_yaml',
-            default_value='joint_offsets_dual.yaml',
+            default_value='/home/lhp/ros2_ws/src/ros2_ws_config/joint_offsets_dual.yaml',
             description=(
                 'Path to the 14-joint zero/sign calibration YAML. Relative '
                 'paths are resolved from the launch working directory.'
@@ -112,7 +118,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'friction_model_yaml',
-            default_value='friction_model.yaml',
+            default_value='/home/lhp/ros2_ws/src/ros2_ws_config/friction_model.yaml',
             description=(
                 'Path to the friction model YAML. Relative paths are '
                 'resolved from the launch working directory.'
@@ -229,6 +235,7 @@ def generate_launch_description():
             ]),
         ),
         launch_arguments={
+            'model':        LaunchConfiguration('model'),
             'arms':         LaunchConfiguration('arms'),
             'controller':   LaunchConfiguration('controller'),
             'gripper':      LaunchConfiguration('gripper'),

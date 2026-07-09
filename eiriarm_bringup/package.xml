@@ -10,7 +10,7 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <!-- Real-hardware bring-up (real_robot.launch.py) -->
-  <exec_depend>usb2can</exec_depend>
+  <exec_depend>w3_robot_bridge</exec_depend>
   <exec_depend>eiriarm_controllers</exec_depend>
   <exec_depend>dual_arm_support</exec_depend>
   <exec_depend>wheel_arm_waist</exec_depend>

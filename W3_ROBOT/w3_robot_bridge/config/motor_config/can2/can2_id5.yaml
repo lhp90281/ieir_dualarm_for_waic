@@ -1,0 +1,14 @@
+# Tigertoe (钛虎) Encoder Motor — can2, ID 5
+# Standard CAN 1M, command-response protocol
+
+can_id: 5
+active: true
+
+# Encoder parameters
+zero_offset: 0          # encoder zero compensation (cnt)
+gear_ratio: 1.0            # gear reduction ratio
+direction: 1            # rotation direction: +1=forward, -1=reverse
+
+# Position limits (rad)
+position_min: -1.0
+position_max:  1.0

@@ -60,7 +60,7 @@ source install/setup.bash
 常用开发时可以只编译相关包：
 
 ```bash
-colcon build --packages-select usb2can eiriarm_controllers eiriarm_mujoco eiriarm_bringup
+colcon build --packages-select w3_robot_bridge eiriarm_controllers eiriarm_mujoco eiriarm_bringup
 source install/setup.bash
 ```
 
@@ -72,28 +72,29 @@ source install/setup.bash
 
 真机启动分两个终端。这样 CAN 串口日志和控制器日志不会互相淹没，排查问题更清楚。
 
-### 终端 1：启动 USB-CAN 桥
+### 终端 1：启动 W3 CAN 桥
+
+启动前确认 CAN 口已经配置好：
+
+```bash
+sudo ip link set can0 down 2>/dev/null; sudo ip link set can0 type can bitrate 1000000 dbitrate 5000000 fd on; sudo ip link set can0 up
+sudo ip link set can1 down 2>/dev/null; sudo ip link set can1 type can bitrate 1000000 dbitrate 5000000 fd on; sudo ip link set can1 up
+sudo ip link set can2 down 2>/dev/null; sudo ip link set can2 type can bitrate 1000000; sudo ip link set can2 up
+```
 
 ```bash
 source install/setup.bash
 ros2 launch eiriarm_bringup bridge.launch.py
 ```
 
-自定义串口：
-
-```bash
-ros2 launch eiriarm_bringup bridge.launch.py device:=/dev/ttyACM1 # 仅在需要时设置，通常无需设置
-```
-
 `bridge.launch.py` 启动：
 
-- `usb2can_node`：USB 串口到 `/dcu/command`、`/dcu/feedback`、`/imu/data`
-- `dm_motor_bridge`：DM 电机 MIT 协议聚合，提供 `/motor/chN/cmd`、`/motor/chN/state`、`/motor/chN/motor_enable`
+- `w3_robot_bridge_node`：W3 CAN 桥，提供 `/w3_robot_bridge_node/commands` 和 `/w3_robot_bridge_node/state`
 
 默认电机配置：
 
 ```bash
-src/USB2CAN/usb2can/config/dm_motors_eiriarm.yaml
+src/W3_ROBOT/w3_robot_bridge/config/w3_params.yaml
 ```
 
 ### 终端 2：启动真机控制端
@@ -116,15 +117,37 @@ ros2 launch eiriarm_bringup real_robot.launch.py use_gui:=false
 
 默认行为：
 
+- `model:=waist_dual_arm`，接入 W3 can0/can1 双臂和 can2 钛虎腰部
 - 双臂 `arms:=dual`
 - 启动 `robot_state_publisher`
 - 启动 `controller_manager`
 - 激活 `joint_state_broadcaster`
 - 激活 `gravity_compensation_controller`
 - 加载但不激活 `joint_position_controller`
+- 加载 `waist_position_controller`，真机腰部启动时保持当前反馈位置
 - 加载但不激活 `cartesian_position_controller`
 - 启动并自动标定双夹爪
 - 默认不启动 MuJoCo GUI；建议日常显式加 `use_gui:=true`
+
+如果只想回到旧的纯双臂真机流程：
+
+```bash
+ros2 launch eiriarm_bringup real_robot.launch.py model:=dual_arm use_gui:=true
+```
+
+真机腰部使用 W3 can2 上的钛虎机位置模式，不走仿真里的高 `kp/kd` 模拟力矩控制：
+
+- `joint1/joint2/waist_pitch_joint/waist_yaw_joint` 对应 can2 slot `0/1/2/3`
+- 控制周期默认 `50 Hz`
+- 每个周期手动发送一次 `MODE_GET_POSITION` 查询反馈，再发送 `MODE_SET_POSITION` 位置命令
+- 停用控制器时发送 `MODE_BRAKE`
+- `waist_position_controller` 的 `kp/kd` 在真机硬件接口中不会下发给钛虎机，只保留给统一控制器接口使用
+
+真机上电前请先确认：
+
+- `src/W3_ROBOT/w3_robot_bridge/config/motor_config/can2/can2_id*.yaml` 里的 `gear_ratio`、`zero_offset`、`direction` 与实际钛虎机一致
+- can2 有连续反馈：`ros2 topic echo /w3_robot_bridge_node/state`
+- 第一次测试先小范围移动腰部，不要直接发布大幅 readypose 或遥操作命令
 
 常用参数：
 
@@ -133,8 +156,8 @@ ros2 launch eiriarm_bringup real_robot.launch.py use_gui:=false
 | `arms` | `dual` | `left`、`right`、`dual` |
 | `controller` | `gravity` | `gravity`、`joint_position`、`cartesian_position` |
 | `gripper` | `true` | 是否启动夹爪控制节点 |
-| `offsets_yaml` | `joint_offsets_dual.yaml` | 关节零位和方向标定；相对路径按启动 launch 的当前目录解析 |
-| `friction_model_yaml` | `friction_model.yaml` | 摩擦模型；相对路径按启动 launch 的当前目录解析 |
+| `offsets_yaml` | `/home/lhp/ros2_ws/src/ros2_ws_config/joint_offsets_dual.yaml` | 关节零位和方向标定 |
+| `friction_model_yaml` | `/home/lhp/ros2_ws/src/ros2_ws_config/friction_model.yaml` | 摩擦模型 |
 | `teleop_role` | `slave` | 遥操作关节位置控制增益 profile；主要保留给实验性 `force_feedback` 调试，日常无力反馈遥操作保持默认即可 |
 | `teleop_gains_yaml` | 空 | 自定义 master/slave `kp_gains`、`kd_gains` profile；空值使用包内默认 |
 | `use_gui` | `false` | 是否同时启动 MuJoCo 真机面板 |
@@ -301,6 +324,10 @@ ros2 launch eiriarm_bringup real_robot.launch.py controller:=cartesian_position
 ```bash
 /cartesian_position_controller/left_target_pose
 /cartesian_position_controller/right_target_pose
+/cartesian_position_controller/left_target_trajectory
+/cartesian_position_controller/right_target_trajectory
+/cartesian_position_controller/left_delta_trajectory
+/cartesian_position_controller/right_delta_trajectory
 /cartesian_position_controller/left_hand_point
 /cartesian_position_controller/right_hand_point
 /cartesian_position_controller/left_tracker_point
@@ -311,8 +338,45 @@ ros2 launch eiriarm_bringup real_robot.launch.py controller:=cartesian_position
 消息类型：
 
 - 左右目标：`geometry_msgs/msg/PoseStamped`
+- 左右插值目标：`trajectory_msgs/msg/MultiDOFJointTrajectory`，只使用第一个 `points[0].transforms[0]` 作为目标位姿，`points[0].time_from_start` 作为插值时间；控制器会从当前 FK 位姿开始按 `cartesian_interpolation_rate`，默认 `50 Hz`，生成中间笛卡尔目标再走原有 IK
+- 左右增量插值目标：`trajectory_msgs/msg/MultiDOFJointTrajectory`，发到 `left_delta_trajectory/right_delta_trajectory`；第一个 transform 表示相对当前末端的增量，`time_from_start` 表示插值时间。`header.frame_id` 为空、`ee`、`tool` 或对应末端 frame 时，增量按当前末端局部坐标解释；写 `torso_link` 时按 torso 坐标解释
 - hand/tracker 点：`geometry_msgs/msg/PointStamped`，支持 `base_footprint`、`base_link`、`torso_link` 等 URDF frame；只在 `enable_arm_angle_control=true` 时用于计算标量臂角误差，不作为 link 位置目标
 - homing：`std_msgs/msg/String`，值为 `left`、`right` 或 `both`
+
+插值目标示例，2 秒移动到指定末端位姿：
+
+```bash
+ros2 topic pub --once /cartesian_position_controller/right_target_trajectory \
+  trajectory_msgs/msg/MultiDOFJointTrajectory "{
+    header: {frame_id: torso_link},
+    joint_names: [right_attachment_point],
+    points: [{
+      transforms: [{
+        translation: {x: 0.35, y: -0.20, z: 0.05},
+        rotation: {x: 0.0, y: 0.0, z: 0.0, w: 1.0}
+      }],
+      time_from_start: {sec: 2, nanosec: 0}
+    }]
+  }"
+```
+
+增量插值示例，右手末端沿当前末端局部 X 方向移动 5cm，用 1 秒完成；四元数全零会被控制器当成“不改变姿态”：
+
+```bash
+ros2 topic pub --once /cartesian_position_controller/right_delta_trajectory \
+  trajectory_msgs/msg/MultiDOFJointTrajectory "{
+    header: {frame_id: right_attachment_point},
+    points: [{
+      transforms: [{
+        translation: {x: 0.05, y: 0.0, z: 0.0},
+        rotation: {x: 0.0, y: 0.0, z: 0.0, w: 0.0}
+      }],
+      time_from_start: {sec: 1, nanosec: 0}
+    }]
+  }"
+```
+
+如果想让增量永远相对躯干方向，例如 torso 前方 5cm，把 `header.frame_id` 改成 `torso_link`。
 
 它发布：
 
@@ -400,6 +464,14 @@ python /home/lhp/ros2_ws/install/eiriarm_controllers/lib/eiriarm_controllers/pic
 
 手臂末端姿态增量默认保持 roll，反向 pitch/yaw：`--arm-rotation-roll-sign 1 --arm-rotation-pitch-sign -1 --arm-rotation-yaw-sign -1`。如果某个姿态方向反了，只改对应 rotation sign。
 
+如果只想用手柄控制末端 `xyz + yaw`，不让 roll/pitch 进入末端目标，启动 Pico bridge 时加：
+
+```bash
+--arm-rotation-mode yaw_only
+```
+
+默认 `--arm-rotation-mode full` 保持 6D 姿态遥操作；`--arm-rotation-mode none` 则只发布 xyz 平移，完全锁住末端姿态。
+
 腰部 + 双臂低层控制直接启动 `waist_dual_arm` 笛卡尔仿真，再启动 Pico bridge：
 
 ```bash
@@ -461,7 +533,7 @@ ros2 launch eiriarm_bringup go_home.launch.py \
 | 参数 | 默认 | 说明 |
 |---|---:|---|
 | `duration` | `5.0` | 插值到目标姿态的时间 |
-| `pose` | `zero` | `zero` 为全零；`readypose` 为左右 `joint_3=-1.5708`、其他关节为 0 |
+| `pose` | `zero` | `zero` 为全零；`readypose` 为左右 `joint_3=-60deg`、`joint_4=-90deg`、`joint_6=-60deg`，其他关节为 0 |
 | `restore_gravity` | `true` | 完成后是否切回重力补偿 |
 | `joints` | 空 | 空表示读取控制器中的关节列表 |
 | `command_topic` | `/joint_position_command` | 轨迹命令话题 |
@@ -948,7 +1020,7 @@ q, v, tau_meas, tau_gravity, tau_friction, tau_comp, tau_residual
 
 ## 11. 夹爪
 
-夹爪不是 `ros2_control` 控制器，而是独立节点，直接走 `/motor/ch1` 和 `/motor/ch2` 的 slot 7。
+夹爪不是 `ros2_control` 控制器，而是独立节点，直接走 W3 bridge 的 can0/can1 slot 7。
 
 默认随真机启动：
 
@@ -1018,10 +1090,10 @@ src/eiriarm_controllers/config/gripper_controller.yaml
 
 ## 12. 关节零点标定
 
-零点标定输出 `joint_offsets_*.yaml`。真机默认读取启动目录下的：
+零点标定输出 `joint_offsets_*.yaml`。真机默认读取：
 
 ```bash
-joint_offsets_dual.yaml
+/home/lhp/ros2_ws/src/ros2_ws_config/joint_offsets_dual.yaml
 ```
 
 ### hard-stop 标定
@@ -1106,10 +1178,10 @@ ros2 topic echo /joint_states
 
 ## 13. 摩擦辨识与重力补偿调参（不建议使用，需要拆除电机独立标定，不能整臂标定）
 
-摩擦模型文件默认读取启动目录下的：
+摩擦模型文件默认读取：
 
 ```bash
-friction_model.yaml
+/home/lhp/ros2_ws/src/ros2_ws_config/friction_model.yaml
 ```
 
 摩擦辨识示例：
@@ -1167,8 +1239,8 @@ src/eiriarm_controllers/config/dual_arm_controllers.yaml
 | `src/eiriarm_controllers/config/dual_arm_sim_ros2_control.urdf.xacro` | 仿真 ros2_control URDF |
 | `src/eiriarm_mujoco/config/simulate.yaml` | MuJoCo 仿真配置 |
 | `src/eiriarm_mujoco/config/mujoco_panel.yaml` | MuJoCo 真机面板配置 |
-| `joint_offsets_dual.yaml` | 当前双臂零点/方向标定 |
-| `friction_model.yaml` | 摩擦模型 |
+| `src/ros2_ws_config/joint_offsets_dual.yaml` | 当前双臂零点/方向标定 |
+| `src/ros2_ws_config/friction_model.yaml` | 摩擦模型 |
 | `recordings/` | 录制轨迹样例 |
 
 ---
@@ -1182,14 +1254,13 @@ ls -l /dev/ttyACM*
 groups | grep dialout
 ```
 
-如果用户不在 `dialout` 组，需要添加后重新登录。具体可参考USB2CAN包内容
+如果 CAN 口没有状态，先检查 W3 bridge 终端和 `ip -details link show can0 can1 can2`。
 
 ### 电机没有状态
 
 ```bash
-ros2 topic hz /motor/ch1/state
-ros2 topic echo /motor/ch1/state
-ros2 topic hz /motor/ch2/state
+ros2 topic hz /w3_robot_bridge_node/state
+ros2 topic echo /w3_robot_bridge_node/state
 ```
 
 检查：

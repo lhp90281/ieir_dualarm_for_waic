@@ -1,0 +1,118 @@
+<?xml version="1.0"?>
+<robot name="waist_dual_arm_robot" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:arg name="offsets_yaml" default=""/>
+  <xacro:arg name="arms" default="dual"/>
+  <xacro:property name="arms" value="$(arg arms)"/>
+
+  <xacro:include filename="$(find wheel_arm_waist)/urdf/waist_dual_arm_robot.urdf.xacro"/>
+
+  <xacro:macro name="waist_tigertoe_joint" params="name slot urdf_lower urdf_upper">
+    <joint name="${name}">
+      <param name="channel">2</param>
+      <param name="slot">${slot}</param>
+      <param name="urdf_lower">${urdf_lower}</param>
+      <param name="urdf_upper">${urdf_upper}</param>
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <command_interface name="stiffness"/>
+      <command_interface name="damping"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+  </xacro:macro>
+
+  <xacro:macro name="dm_joint" params="name channel slot motor_type
+                                       urdf_lower urdf_upper effort_max">
+    <joint name="${name}">
+      <param name="channel">${channel}</param>
+      <param name="slot">${slot}</param>
+      <param name="motor_type">${motor_type}</param>
+      <param name="urdf_lower">${urdf_lower}</param>
+      <param name="urdf_upper">${urdf_upper}</param>
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <command_interface name="effort">
+        <param name="min">-${effort_max}</param>
+        <param name="max">${effort_max}</param>
+      </command_interface>
+      <command_interface name="stiffness"/>
+      <command_interface name="damping"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+  </xacro:macro>
+
+  <ros2_control name="waist_tigertoe_system" type="system">
+    <hardware>
+      <plugin>eiriarm_controllers/W3WaistHardwareInterface</plugin>
+      <param name="motor_topic_ns">/w3_robot_bridge_node</param>
+      <param name="command_period_sec">0.02</param>
+      <param name="activate_timeout_sec">2.0</param>
+      <param name="brake_on_deactivate">true</param>
+    </hardware>
+
+    <xacro:waist_tigertoe_joint name="joint1" slot="0" urdf_lower="0.0" urdf_upper="2.0944"/>
+    <xacro:waist_tigertoe_joint name="joint2" slot="1" urdf_lower="0.0" urdf_upper="2.0944"/>
+    <xacro:waist_tigertoe_joint name="waist_pitch_joint" slot="2" urdf_lower="0.0" urdf_upper="3.926991"/>
+    <xacro:waist_tigertoe_joint name="waist_yaw_joint" slot="3" urdf_lower="-1.5708" urdf_upper="1.5708"/>
+  </ros2_control>
+
+  <ros2_control name="dual_arm_dm_system" type="system">
+    <hardware>
+      <plugin>eiriarm_controllers/DMHardwareInterface</plugin>
+      <param name="offsets_yaml">$(arg offsets_yaml)</param>
+      <param name="motor_topic_ns">/w3_robot_bridge_node</param>
+      <param name="auto_enable">true</param>
+    </hardware>
+
+    <xacro:if value="${arms == 'left' or arms == 'dual'}">
+      <xacro:dm_joint name="left_joint_0" channel="0" slot="0"
+                      motor_type="DM8009"
+                      urdf_lower="-2.3562" urdf_upper="2.8798" effort_max="40.0"/>
+      <xacro:dm_joint name="left_joint_1" channel="0" slot="1"
+                      motor_type="DM8009"
+                      urdf_lower="-3.0513" urdf_upper="0.3491" effort_max="40.0"/>
+      <xacro:dm_joint name="left_joint_2" channel="0" slot="2"
+                      motor_type="DM4340P"
+                      urdf_lower="-2.5307" urdf_upper="2.5307" effort_max="27.0"/>
+      <xacro:dm_joint name="left_joint_3" channel="0" slot="3"
+                      motor_type="DM4340"
+                      urdf_lower="-2.0944" urdf_upper="1.4835" effort_max="27.0"/>
+      <xacro:dm_joint name="left_joint_4" channel="0" slot="4"
+                      motor_type="DM4310"
+                      urdf_lower="-2.5307" urdf_upper="2.5307" effort_max="7.0"/>
+      <xacro:dm_joint name="left_joint_5" channel="0" slot="5"
+                      motor_type="DM4310"
+                      urdf_lower="-0.6981" urdf_upper="0.6981" effort_max="7.0"/>
+      <xacro:dm_joint name="left_joint_6" channel="0" slot="6"
+                      motor_type="DM4310"
+                      urdf_lower="-1.5708" urdf_upper="1.5708" effort_max="7.0"/>
+    </xacro:if>
+
+    <xacro:if value="${arms == 'right' or arms == 'dual'}">
+      <xacro:dm_joint name="right_joint_0" channel="1" slot="0"
+                      motor_type="DM8009"
+                      urdf_lower="-2.8798" urdf_upper="2.3562" effort_max="40.0"/>
+      <xacro:dm_joint name="right_joint_1" channel="1" slot="1"
+                      motor_type="DM8009"
+                      urdf_lower="-0.3491" urdf_upper="3.0543" effort_max="40.0"/>
+      <xacro:dm_joint name="right_joint_2" channel="1" slot="2"
+                      motor_type="DM4340P"
+                      urdf_lower="-2.5307" urdf_upper="2.5307" effort_max="27.0"/>
+      <xacro:dm_joint name="right_joint_3" channel="1" slot="3"
+                      motor_type="DM4340"
+                      urdf_lower="-2.0944" urdf_upper="1.5708" effort_max="27.0"/>
+      <xacro:dm_joint name="right_joint_4" channel="1" slot="4"
+                      motor_type="DM4310"
+                      urdf_lower="-2.5307" urdf_upper="2.5307" effort_max="7.0"/>
+      <xacro:dm_joint name="right_joint_5" channel="1" slot="5"
+                      motor_type="DM4310"
+                      urdf_lower="-0.6981" urdf_upper="0.6981" effort_max="7.0"/>
+      <xacro:dm_joint name="right_joint_6" channel="1" slot="6"
+                      motor_type="DM4310"
+                      urdf_lower="-1.5708" urdf_upper="1.5708" effort_max="7.0"/>
+    </xacro:if>
+  </ros2_control>
+</robot>

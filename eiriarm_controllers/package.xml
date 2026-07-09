@@ -32,7 +32,7 @@
   <depend>pinocchio</depend>
 
   <!-- DM hardware interface dependencies -->
-  <depend>usb2can</depend>
+  <depend>w3_robot_bridge</depend>
   <depend>yaml-cpp</depend>
 
   <!-- Python scripts (friction_identification.py) -->

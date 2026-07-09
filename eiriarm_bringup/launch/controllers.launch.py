@@ -195,6 +195,7 @@ def _real_launch(controller_type: str):
                 ])
             ),
             launch_arguments={
+                'model': LaunchConfiguration('model'),
                 'arms': LaunchConfiguration('arms'),
                 'controller': _real_controller_arg(controller_type),
                 'gripper': LaunchConfiguration('enable_gripper'),
@@ -230,8 +231,8 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'model',
-            default_value='dual_arm',
-            description='Simulation robot model',
+            default_value='waist_dual_arm',
+            description='Robot model',
             choices=list(_VALID_MODELS),
         ),
         DeclareLaunchArgument(
@@ -242,7 +243,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'offsets_yaml',
-            default_value='joint_offsets_dual.yaml',
+            default_value='/home/lhp/ros2_ws/src/ros2_ws_config/joint_offsets_dual.yaml',
             description=(
                 'Path to the 14-joint zero/sign calibration YAML for real '
                 'hardware. Relative paths are resolved from the launch '
@@ -251,7 +252,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'friction_model_yaml',
-            default_value='friction_model.yaml',
+            default_value='/home/lhp/ros2_ws/src/ros2_ws_config/friction_model.yaml',
             description=(
                 'Path to the friction model YAML for real hardware. '
                 'Relative paths are resolved from the launch working directory.'

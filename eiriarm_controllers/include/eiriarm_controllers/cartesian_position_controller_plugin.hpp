@@ -17,6 +17,7 @@
 #include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/float64_multi_array.hpp"
 #include "std_msgs/msg/string.hpp"
+#include "trajectory_msgs/msg/multi_dof_joint_trajectory.hpp"
 #include "eiriarm_controllers/eiriarm_dynamics.hpp"
 
 namespace eiriarm_controllers
@@ -42,6 +43,10 @@ namespace eiriarm_controllers
  * Command topics:
  *   ~/left_target_pose   (geometry_msgs/PoseStamped)
  *   ~/right_target_pose  (geometry_msgs/PoseStamped)
+ *   ~/left_target_trajectory   (trajectory_msgs/MultiDOFJointTrajectory)
+ *   ~/right_target_trajectory  (trajectory_msgs/MultiDOFJointTrajectory)
+ *   ~/left_delta_trajectory    (trajectory_msgs/MultiDOFJointTrajectory)
+ *   ~/right_delta_trajectory   (trajectory_msgs/MultiDOFJointTrajectory)
  *   ~/joint_homing       (std_msgs/String) -- "left" / "right" / "both"
  *
  * Feedback topics:
@@ -71,6 +76,14 @@ public:
 private:
   void leftTargetCallback(const geometry_msgs::msg::PoseStamped::SharedPtr msg);
   void rightTargetCallback(const geometry_msgs::msg::PoseStamped::SharedPtr msg);
+  void leftTargetTrajectoryCallback(
+    const trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr msg);
+  void rightTargetTrajectoryCallback(
+    const trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr msg);
+  void leftDeltaTrajectoryCallback(
+    const trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr msg);
+  void rightDeltaTrajectoryCallback(
+    const trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr msg);
   void leftHandPointCallback(const geometry_msgs::msg::PointStamped::SharedPtr msg);
   void rightHandPointCallback(const geometry_msgs::msg::PointStamped::SharedPtr msg);
   void leftTrackerPointCallback(const geometry_msgs::msg::PointStamped::SharedPtr msg);
@@ -88,6 +101,36 @@ private:
   bool pointMsgToRootVector(
     const geometry_msgs::msg::PointStamped& msg,
     Eigen::Vector3d& root_point);
+  bool trajectoryGoalToRootSE3(
+    const trajectory_msgs::msg::MultiDOFJointTrajectory& msg,
+    pinocchio::SE3& root_T_goal,
+    double& duration_sec);
+  bool deltaTrajectoryGoalToRootSE3(
+    const trajectory_msgs::msg::MultiDOFJointTrajectory& msg,
+    int ee_frame_id,
+    const std::string& ee_frame_name,
+    pinocchio::SE3& root_T_goal,
+    double& duration_sec);
+
+  struct CartesianInterpolation
+  {
+    bool active = false;
+    double start_time_sec = 0.0;
+    double duration_sec = 0.0;
+    double next_sample_time_sec = 0.0;
+    pinocchio::SE3 root_T_start = pinocchio::SE3::Identity();
+    pinocchio::SE3 root_T_goal = pinocchio::SE3::Identity();
+  };
+
+  bool startCartesianInterpolation(
+    CartesianInterpolation& interpolation,
+    int ee_frame_id,
+    const pinocchio::SE3& root_T_goal,
+    double duration_sec,
+    const rclcpp::Time& now);
+  geometry_msgs::msg::PoseStamped::SharedPtr sampleCartesianInterpolation(
+    CartesianInterpolation& interpolation,
+    const rclcpp::Time& now);
 
   struct ArmAngleReference
   {
@@ -157,6 +200,7 @@ private:
   double ik_damping_ = 1e-3;
   double ik_dt_ = 1.0;
   double position_interpolation_speed_ = 1.0;  // rad/s max joint speed for smooth motion
+  double cartesian_interpolation_rate_ = 50.0;
   bool singularity_detection_enabled_ = true;
   bool singularity_protection_enabled_ = true;
   double arm_straight_min_bend_angle_ = 0.20;
@@ -216,20 +260,40 @@ private:
   // Realtime buffers for target poses
   realtime_tools::RealtimeBuffer<geometry_msgs::msg::PoseStamped::SharedPtr> rt_left_target_;
   realtime_tools::RealtimeBuffer<geometry_msgs::msg::PoseStamped::SharedPtr> rt_right_target_;
+  realtime_tools::RealtimeBuffer<
+    trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr> rt_left_target_trajectory_;
+  realtime_tools::RealtimeBuffer<
+    trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr> rt_right_target_trajectory_;
+  realtime_tools::RealtimeBuffer<
+    trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr> rt_left_delta_trajectory_;
+  realtime_tools::RealtimeBuffer<
+    trajectory_msgs::msg::MultiDOFJointTrajectory::SharedPtr> rt_right_delta_trajectory_;
   realtime_tools::RealtimeBuffer<geometry_msgs::msg::PointStamped::SharedPtr> rt_left_hand_point_;
   realtime_tools::RealtimeBuffer<geometry_msgs::msg::PointStamped::SharedPtr> rt_right_hand_point_;
   realtime_tools::RealtimeBuffer<geometry_msgs::msg::PointStamped::SharedPtr> rt_left_tracker_point_;
   realtime_tools::RealtimeBuffer<geometry_msgs::msg::PointStamped::SharedPtr> rt_right_tracker_point_;
   std::atomic<uint64_t> left_target_seq_{0};
   std::atomic<uint64_t> right_target_seq_{0};
+  std::atomic<uint64_t> left_target_trajectory_seq_{0};
+  std::atomic<uint64_t> right_target_trajectory_seq_{0};
+  std::atomic<uint64_t> left_delta_trajectory_seq_{0};
+  std::atomic<uint64_t> right_delta_trajectory_seq_{0};
   std::atomic<uint64_t> left_arm_angle_seq_{0};
   std::atomic<uint64_t> right_arm_angle_seq_{0};
   uint64_t left_target_seq_consumed_{0};
   uint64_t right_target_seq_consumed_{0};
+  uint64_t left_target_trajectory_seq_consumed_{0};
+  uint64_t right_target_trajectory_seq_consumed_{0};
+  uint64_t left_delta_trajectory_seq_consumed_{0};
+  uint64_t right_delta_trajectory_seq_consumed_{0};
   uint64_t left_arm_angle_seq_consumed_{0};
   uint64_t right_arm_angle_seq_consumed_{0};
   bool left_target_pending_ = false;
   bool right_target_pending_ = false;
+  bool left_target_trajectory_pending_ = false;
+  bool right_target_trajectory_pending_ = false;
+  bool left_delta_trajectory_pending_ = false;
+  bool right_delta_trajectory_pending_ = false;
   bool left_hand_point_received_ = false;
   bool right_hand_point_received_ = false;
   bool left_tracker_point_received_ = false;
@@ -248,10 +312,20 @@ private:
   bool right_has_arm_angle_baseline_ = false;
   double left_filtered_e_phi_ = 0.0;
   double right_filtered_e_phi_ = 0.0;
+  CartesianInterpolation left_cartesian_interpolation_;
+  CartesianInterpolation right_cartesian_interpolation_;
 
   // Subscribers
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr left_target_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr right_target_sub_;
+  rclcpp::Subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>::SharedPtr
+    left_target_trajectory_sub_;
+  rclcpp::Subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>::SharedPtr
+    right_target_trajectory_sub_;
+  rclcpp::Subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>::SharedPtr
+    left_delta_trajectory_sub_;
+  rclcpp::Subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>::SharedPtr
+    right_delta_trajectory_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PointStamped>::SharedPtr left_hand_point_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PointStamped>::SharedPtr right_hand_point_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PointStamped>::SharedPtr left_tracker_point_sub_;

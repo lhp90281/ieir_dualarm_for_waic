@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<library path="w3_waist_hardware_interface">
+  <class name="eiriarm_controllers/W3WaistHardwareInterface"
+         type="eiriarm_controllers::W3WaistHardwareInterface"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>
+      ros2_control SystemInterface for the W3 bridge can2 Tigertoe waist motors.
+      The hardware runs Tigertoe position mode only: it publishes MODE_GET_POSITION
+      plus MODE_SET_POSITION at a bounded rate and ignores MIT kp/kd/torque
+      semantics. State is refreshed only from explicit position queries.
+    </description>
+  </class>
+</library>

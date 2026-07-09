@@ -27,8 +27,8 @@ from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 # ROS convention: +X forward, +Y left, +Z up.
 DEFAULT_AXIS_MAP = "x=-z,y=-x,z=y"
 ARM_READYPOSE = [
-    0.0, 0.0, 0.0, -1.5708, 0.0, 0.0, 0.0,
-    0.0, 0.0, 0.0, -1.5708, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, math.radians(-60.0), math.radians(-90.0), 0.0, math.radians(-60.0),
+    0.0, 0.0, 0.0, math.radians(-60.0), math.radians(-90.0), 0.0, math.radians(-60.0),
 ]
 WAIST_READYPOSE = [
     math.radians(45.0),
@@ -132,6 +132,18 @@ def rotation_vector_to_matrix(v):
         [-y, x, 0.0],
     ])
     return np.eye(3) + math.sin(theta) * k + (1.0 - math.cos(theta)) * (k @ k)
+
+
+def yaw_only_rotation_matrix(rotation):
+    rotation = np.asarray(rotation, dtype=float)
+    yaw = math.atan2(float(rotation[1, 0]), float(rotation[0, 0]))
+    c = math.cos(yaw)
+    s = math.sin(yaw)
+    return np.array([
+        [c, -s, 0.0],
+        [s, c, 0.0],
+        [0.0, 0.0, 1.0],
+    ], dtype=float)
 
 
 def pose_msg_to_arrays(msg):
@@ -253,7 +265,8 @@ class PicoArmAngleBridge(Node):
         self.get_logger().info(
             f"arm_delta_frame={args.arm_delta_frame}, world_frame={args.world_frame}, "
             f"tf_world_frame={args.tf_world_frame}, "
-            f"torso_frame={args.torso_frame}")
+            f"torso_frame={args.torso_frame}, "
+            f"arm_rotation_mode={args.arm_rotation_mode}")
 
     def _left_state_cb(self, msg):
         self.left.robot_pos, self.left.robot_quat = pose_msg_to_arrays(msg)
@@ -451,6 +464,23 @@ class PicoArmAngleBridge(Node):
     def _apply_arm_rotation_sign(self, rotation):
         rotvec = rotation_matrix_to_vector(rotation)
         return rotation_vector_to_matrix(rotvec * self.arm_rotation_sign)
+
+    def _filter_arm_rotation_mode(self, rotation):
+        mode = self.args.arm_rotation_mode
+        if mode == "full":
+            return rotation
+        if mode == "yaw_only":
+            return yaw_only_rotation_matrix(rotation)
+        if mode == "none":
+            return np.eye(3)
+        return rotation
+
+    def _input_guard_quat(self, xr_quat):
+        if self.args.arm_rotation_mode != "yaw_only":
+            return xr_quat
+        r_control_abs = self.axis_map @ quat_to_mat(xr_quat) @ self.axis_map.T
+        r_control_abs = yaw_only_rotation_matrix(r_control_abs)
+        return mat_to_quat(r_control_abs)
 
     def _controller_axis(self, packet, side, axis_name):
         ctrl = packet.get("controllers", {}).get(side, {})
@@ -668,6 +698,7 @@ class PicoArmAngleBridge(Node):
             tracker_vector = self._filter_tracker(arm, tracker_vector)
 
         xr_pos_robot = (self.axis_map @ xr_pos) * self.arm_delta_sign
+        xr_quat_guard = self._input_guard_quat(xr_quat)
         use_torso_target = self.args.arm_delta_frame == "torso"
         torso_tf = self._lookup_torso_transform() if (use_torso_target and not arm.active) else None
 
@@ -690,7 +721,7 @@ class PicoArmAngleBridge(Node):
                 f"{side} grip active; tracker serial="
                 f"{tracker_serial or '<none/missing>'}")
         else:
-            reason = self._input_jump_reason(side, arm, xr_pos_robot, xr_quat, tracker_vector)
+            reason = self._input_jump_reason(side, arm, xr_pos_robot, xr_quat_guard, tracker_vector)
             if reason:
                 arm.last_grip = grip
                 return
@@ -700,6 +731,7 @@ class PicoArmAngleBridge(Node):
         r_delta_xr = quat_to_mat(xr_quat) @ quat_to_mat(arm.ref_xr_quat).T
         r_delta_control = self.axis_map @ r_delta_xr @ self.axis_map.T
         r_delta_control = self._apply_arm_rotation_sign(r_delta_control)
+        r_delta_control = self._filter_arm_rotation_mode(r_delta_control)
 
         if use_torso_target and arm.ref_torso_pos is not None and arm.ref_torso_quat is not None:
             target_pos_torso = arm.ref_torso_pos + delta_pos
@@ -729,7 +761,7 @@ class PicoArmAngleBridge(Node):
                 target_pos + tracker_vector_base,
                 target_frame)
 
-        self._accept_input_sample(arm, xr_pos_robot, xr_quat, tracker_vector)
+        self._accept_input_sample(arm, xr_pos_robot, xr_quat_guard, tracker_vector)
         arm.last_grip = grip
 
     def _timer_cb(self):
@@ -796,6 +828,7 @@ def main():
     parser.add_argument("--arm-rotation-roll-sign", type=float, default=1.0)
     parser.add_argument("--arm-rotation-pitch-sign", type=float, default=-1.0)
     parser.add_argument("--arm-rotation-yaw-sign", type=float, default=-1.0)
+    parser.add_argument("--arm-rotation-mode", choices=["full", "yaw_only", "none"], default="full")
     parser.add_argument("--left-tracker-serial", default="")
     parser.add_argument("--right-tracker-serial", default="")
     parser.add_argument("--waist-tracker-serial", default="")

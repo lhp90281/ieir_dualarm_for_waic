@@ -1,0 +1,63 @@
+# W3 Robot Bridge — Main Configuration
+# Dual-arm openarm robot: 16 Damiao motors across 2 CAN FD buses (+ 2 reserved)
+# This file is loaded directly by yaml-cpp, NOT by ROS2 params-file.
+
+channels:
+      # ──── can0: Left Arm (8 motors) ────────────────────────────
+      - iface: "can0"
+        motor_count: 8
+        baudrate: 1000000
+        data_baudrate: 5000000
+        control_rate_hz: 200.0
+        feedback_timeout_s: 0.05
+        motor_configs:
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/left_arm/can0_id1.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/left_arm/can0_id2.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/left_arm/can0_id3.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/left_arm/can0_id4.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/left_arm/can0_id5.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/left_arm/can0_id6.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/left_arm/can0_id7.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/left_arm/can0_id8.yaml"
+
+      # ──── can1: Right Arm (8 motors) ───────────────────────────
+      - iface: "can1"
+        motor_count: 8
+        baudrate: 1000000
+        data_baudrate: 5000000
+        control_rate_hz: 200.0
+        feedback_timeout_s: 0.05
+        motor_configs:
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/right_arm/can1_id1.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/right_arm/can1_id2.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/right_arm/can1_id3.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/right_arm/can1_id4.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/right_arm/can1_id5.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/right_arm/can1_id6.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/right_arm/can1_id7.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/right_arm/can1_id8.yaml"
+
+      # ──── can2: Tigertoe Encoder Motors (6 motors, std CAN 1M) ────
+      - iface: "can2"
+        motor_count: 6
+        protocol: "tigertoe"
+        baudrate: 1000000
+        data_baudrate: 0
+        control_rate_hz: 0
+        feedback_timeout_s: 0.5
+        motor_configs:
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/can2/can2_id1.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/can2/can2_id2.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/can2/can2_id3.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/can2/can2_id4.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/can2/can2_id5.yaml"
+          - "$(find-pkg-share w3_robot_bridge)/config/motor_config/can2/can2_id6.yaml"
+
+      # ──── can3: Reserved (0 motors) ────────────────────────────
+      - iface: ""
+        motor_count: 0
+        baudrate: 1000000
+        data_baudrate: 5000000
+        control_rate_hz: 200.0
+        feedback_timeout_s: 0.05
+        motor_configs: []
