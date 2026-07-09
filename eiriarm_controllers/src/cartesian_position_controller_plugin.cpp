@@ -630,6 +630,98 @@ void CartesianPositionControllerPlugin::homingCallback(
   }
 }
 
+std::string CartesianPositionControllerPlugin::normalizeFrameId(const std::string& frame_id) const
+{
+  std::string frame = frame_id;
+  while (!frame.empty() && frame.front() == '/') {
+    frame.erase(frame.begin());
+  }
+  return frame;
+}
+
+bool CartesianPositionControllerPlugin::isRootFrameId(const std::string& frame_id) const
+{
+  const std::string frame = normalizeFrameId(frame_id);
+  return frame.empty() || frame == "base_footprint" || frame == "base_link" || frame == "world";
+}
+
+bool CartesianPositionControllerPlugin::framePoseInRoot(
+  const std::string& frame_id,
+  pinocchio::SE3& root_T_frame)
+{
+  const std::string frame = normalizeFrameId(frame_id);
+  if (isRootFrameId(frame)) {
+    root_T_frame = pinocchio::SE3::Identity();
+    return true;
+  }
+
+  int frame_index = -1;
+  auto it = frame_id_cache_.find(frame);
+  if (it == frame_id_cache_.end()) {
+    frame_index = dynamics_->getFrameId(frame);
+    frame_id_cache_[frame] = frame_index;
+  } else {
+    frame_index = it->second;
+  }
+
+  if (frame_index < 0) {
+    RCLCPP_WARN_THROTTLE(
+      get_node()->get_logger(), *get_node()->get_clock(), 2000,
+      "Target frame '%s' not found in robot_description; rejecting Cartesian target",
+      frame.c_str());
+    return false;
+  }
+
+  try {
+    root_T_frame = dynamics_->computeFK(frame_index);
+  } catch (const std::exception& e) {
+    RCLCPP_WARN_THROTTLE(
+      get_node()->get_logger(), *get_node()->get_clock(), 2000,
+      "FK failed for target frame '%s': %s", frame.c_str(), e.what());
+    return false;
+  }
+  return true;
+}
+
+bool CartesianPositionControllerPlugin::poseMsgToRootSE3(
+  const geometry_msgs::msg::PoseStamped& msg,
+  pinocchio::SE3& root_T_target)
+{
+  Eigen::Quaterniond quat(
+    msg.pose.orientation.w,
+    msg.pose.orientation.x,
+    msg.pose.orientation.y,
+    msg.pose.orientation.z);
+  if (quat.norm() < 1e-6) {
+    quat = Eigen::Quaterniond::Identity();
+  } else {
+    quat.normalize();
+  }
+
+  const pinocchio::SE3 frame_T_target(
+    quat.toRotationMatrix(),
+    Eigen::Vector3d(msg.pose.position.x, msg.pose.position.y, msg.pose.position.z));
+
+  pinocchio::SE3 root_T_frame;
+  if (!framePoseInRoot(msg.header.frame_id, root_T_frame)) {
+    return false;
+  }
+  root_T_target = root_T_frame.act(frame_T_target);
+  return true;
+}
+
+bool CartesianPositionControllerPlugin::pointMsgToRootVector(
+  const geometry_msgs::msg::PointStamped& msg,
+  Eigen::Vector3d& root_point)
+{
+  pinocchio::SE3 root_T_frame;
+  if (!framePoseInRoot(msg.header.frame_id, root_T_frame)) {
+    return false;
+  }
+  root_point = root_T_frame.act(Eigen::Vector3d(msg.point.x, msg.point.y, msg.point.z));
+  return true;
+}
+
 CartesianPositionControllerPlugin::ArmAngleReference
 CartesianPositionControllerPlugin::computeArmAngleReference(
   const pinocchio::SE3& target_pose,
@@ -652,9 +744,6 @@ CartesianPositionControllerPlugin::computeArmAngleReference(
     return ref;
   }
 
-  auto point_to_vec = [](const geometry_msgs::msg::Point& p) {
-    return Eigen::Vector3d(p.x, p.y, p.z);
-  };
   auto normalize_vec = [this](const Eigen::Vector3d& v, Eigen::Vector3d& out) {
     const double n = v.norm();
     if (n < arm_angle_min_axis_norm_ || !std::isfinite(n)) {
@@ -688,8 +777,12 @@ CartesianPositionControllerPlugin::computeArmAngleReference(
       return ref;
     }
 
-    const Eigen::Vector3d hand = point_to_vec(hand_msg->point);
-    const Eigen::Vector3d tracker = point_to_vec(tracker_msg->point);
+    Eigen::Vector3d hand;
+    Eigen::Vector3d tracker;
+    if (!pointMsgToRootVector(*hand_msg, hand) ||
+        !pointMsgToRootVector(*tracker_msg, tracker)) {
+      return ref;
+    }
     ref.d_ht_robot = tracker - hand;
     const Eigen::Vector3d virtual_tracker =
       ref.wrist_target + tracker_scale_ * ref.d_ht_robot;
@@ -1115,16 +1208,19 @@ controller_interface::return_type CartesianPositionControllerPlugin::update(
   if (!homing_left_ &&
       left_msg && (*left_msg) && left_target_received_ &&
       (new_left_target || new_left_arm_angle)) {
-    const auto& pose = (*left_msg)->pose;
-    Eigen::Quaterniond quat(pose.orientation.w, pose.orientation.x,
-                             pose.orientation.y, pose.orientation.z);
-    Eigen::Vector3d trans(pose.position.x, pose.position.y, pose.position.z);
-    if (quat.norm() < 1e-6) {
-      quat = Eigen::Quaterniond::Identity();
-    } else {
-      quat.normalize();
+    pinocchio::SE3 target_pose = pinocchio::SE3::Identity();
+    const bool target_pose_valid = poseMsgToRootSE3(**left_msg, target_pose);
+    if (!target_pose_valid) {
+      if (new_left_target) {
+        left_target_seq_consumed_ = left_seq;
+        left_target_pending_ = false;
+      }
+      if (new_left_arm_angle) {
+        left_arm_angle_seq_consumed_ = left_arm_seq;
+        left_arm_angle_pending_ = false;
+      }
     }
-    pinocchio::SE3 target_pose(quat.toRotationMatrix(), trans);
+    const Eigen::Vector3d trans = target_pose.translation();
 
     Eigen::VectorXd q_ik_result;
     bool ik_success = false;
@@ -1133,7 +1229,7 @@ controller_interface::return_type CartesianPositionControllerPlugin::update(
     const bool have_left_arm_points =
       left_hand_point_received_ && left_tracker_point_received_ &&
       left_hand_msg && (*left_hand_msg) && left_tracker_msg && (*left_tracker_msg);
-    if (enable_arm_angle_control_ && have_left_arm_points) {
+    if (target_pose_valid && enable_arm_angle_control_ && have_left_arm_points) {
       arm_ref = computeArmAngleReference(
         target_pose, left_frame_id_, left_wrist_frame_id_,
         left_shoulder_frame_id_, left_elbow_frame_id_,
@@ -1143,7 +1239,7 @@ controller_interface::return_type CartesianPositionControllerPlugin::update(
         left_has_arm_angle_baseline_, left_filtered_e_phi_);
     }
 
-    if (enable_arm_angle_control_ && arm_ref.valid) {
+    if (target_pose_valid && enable_arm_angle_control_ && arm_ref.valid) {
       ik_success = dynamics_->solveIKWithArmAngleNullspace(
         left_frame_id_, target_pose,
         left_shoulder_frame_id_, left_elbow_frame_id_,
@@ -1152,7 +1248,7 @@ controller_interface::return_type CartesianPositionControllerPlugin::update(
         ik_max_iter_, ik_eps_, damping_ee_, ik_dt_,
         k_phi_, damping_phi_, max_qdot_phi_, max_qdot_total_, &arm_debug);
       publishArmAngleDebug(left_arm_angle_debug_pub_, arm_ref, arm_debug);
-    } else if (new_left_target) {
+    } else if (target_pose_valid && new_left_target) {
       ik_success = dynamics_->solveIKActiveJoints(
         left_frame_id_, target_pose, left_joint_idx_v_, q_desired_,
         q_ik_result, ik_max_iter_, ik_eps_, ik_damping_, ik_dt_);
@@ -1161,7 +1257,7 @@ controller_interface::return_type CartesianPositionControllerPlugin::update(
       left_arm_angle_pending_ = false;
     }
 
-    if (ik_success) {
+    if (target_pose_valid && ik_success) {
       const bool singularity_blocked = publishSingularityDiagnostics(
         "left", 0, left_frame_id_, left_shoulder_frame_id_,
         left_elbow_frame_id_, left_wrist_frame_id_, left_joint_idx_v_, q_ik_result);
@@ -1183,7 +1279,7 @@ controller_interface::return_type CartesianPositionControllerPlugin::update(
         left_arm_angle_seq_consumed_ = left_arm_seq;
         left_arm_angle_pending_ = false;
       }
-    } else {
+    } else if (target_pose_valid) {
       RCLCPP_WARN_THROTTLE(get_node()->get_logger(), *get_node()->get_clock(), 2000,
                            "Left arm IK did not converge. Target: [%.3f, %.3f, %.3f]",
                            trans[0], trans[1], trans[2]);
@@ -1204,16 +1300,19 @@ controller_interface::return_type CartesianPositionControllerPlugin::update(
   if (!homing_right_ &&
       right_msg && (*right_msg) && right_target_received_ &&
       (new_right_target || new_right_arm_angle)) {
-    const auto& pose = (*right_msg)->pose;
-    Eigen::Quaterniond quat(pose.orientation.w, pose.orientation.x,
-                             pose.orientation.y, pose.orientation.z);
-    Eigen::Vector3d trans(pose.position.x, pose.position.y, pose.position.z);
-    if (quat.norm() < 1e-6) {
-      quat = Eigen::Quaterniond::Identity();
-    } else {
-      quat.normalize();
+    pinocchio::SE3 target_pose = pinocchio::SE3::Identity();
+    const bool target_pose_valid = poseMsgToRootSE3(**right_msg, target_pose);
+    if (!target_pose_valid) {
+      if (new_right_target) {
+        right_target_seq_consumed_ = right_seq;
+        right_target_pending_ = false;
+      }
+      if (new_right_arm_angle) {
+        right_arm_angle_seq_consumed_ = right_arm_seq;
+        right_arm_angle_pending_ = false;
+      }
     }
-    pinocchio::SE3 target_pose(quat.toRotationMatrix(), trans);
+    const Eigen::Vector3d trans = target_pose.translation();
 
     Eigen::VectorXd q_ik_result;
     bool ik_success = false;
@@ -1222,7 +1321,7 @@ controller_interface::return_type CartesianPositionControllerPlugin::update(
     const bool have_right_arm_points =
       right_hand_point_received_ && right_tracker_point_received_ &&
       right_hand_msg && (*right_hand_msg) && right_tracker_msg && (*right_tracker_msg);
-    if (enable_arm_angle_control_ && have_right_arm_points) {
+    if (target_pose_valid && enable_arm_angle_control_ && have_right_arm_points) {
       arm_ref = computeArmAngleReference(
         target_pose, right_frame_id_, right_wrist_frame_id_,
         right_shoulder_frame_id_, right_elbow_frame_id_,
@@ -1232,7 +1331,7 @@ controller_interface::return_type CartesianPositionControllerPlugin::update(
         right_has_arm_angle_baseline_, right_filtered_e_phi_);
     }
 
-    if (enable_arm_angle_control_ && arm_ref.valid) {
+    if (target_pose_valid && enable_arm_angle_control_ && arm_ref.valid) {
       ik_success = dynamics_->solveIKWithArmAngleNullspace(
         right_frame_id_, target_pose,
         right_shoulder_frame_id_, right_elbow_frame_id_,
@@ -1241,7 +1340,7 @@ controller_interface::return_type CartesianPositionControllerPlugin::update(
         ik_max_iter_, ik_eps_, damping_ee_, ik_dt_,
         k_phi_, damping_phi_, max_qdot_phi_, max_qdot_total_, &arm_debug);
       publishArmAngleDebug(right_arm_angle_debug_pub_, arm_ref, arm_debug);
-    } else if (new_right_target) {
+    } else if (target_pose_valid && new_right_target) {
       ik_success = dynamics_->solveIKActiveJoints(
         right_frame_id_, target_pose, right_joint_idx_v_, q_desired_,
         q_ik_result, ik_max_iter_, ik_eps_, ik_damping_, ik_dt_);
@@ -1250,7 +1349,7 @@ controller_interface::return_type CartesianPositionControllerPlugin::update(
       right_arm_angle_pending_ = false;
     }
 
-    if (ik_success) {
+    if (target_pose_valid && ik_success) {
       const bool singularity_blocked = publishSingularityDiagnostics(
         "right", 1, right_frame_id_, right_shoulder_frame_id_,
         right_elbow_frame_id_, right_wrist_frame_id_, right_joint_idx_v_, q_ik_result);
@@ -1272,7 +1371,7 @@ controller_interface::return_type CartesianPositionControllerPlugin::update(
         right_arm_angle_seq_consumed_ = right_arm_seq;
         right_arm_angle_pending_ = false;
       }
-    } else {
+    } else if (target_pose_valid) {
       RCLCPP_WARN_THROTTLE(get_node()->get_logger(), *get_node()->get_clock(), 2000,
                            "Right arm IK did not converge. Target: [%.3f, %.3f, %.3f]",
                            trans[0], trans[1], trans[2]);

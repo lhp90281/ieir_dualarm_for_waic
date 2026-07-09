@@ -79,6 +79,16 @@ private:
   void rightArmAngleResetCallback(const std_msgs::msg::Bool::SharedPtr msg);
   void homingCallback(const std_msgs::msg::String::SharedPtr msg);
 
+  std::string normalizeFrameId(const std::string& frame_id) const;
+  bool isRootFrameId(const std::string& frame_id) const;
+  bool framePoseInRoot(const std::string& frame_id, pinocchio::SE3& root_T_frame);
+  bool poseMsgToRootSE3(
+    const geometry_msgs::msg::PoseStamped& msg,
+    pinocchio::SE3& root_T_target);
+  bool pointMsgToRootVector(
+    const geometry_msgs::msg::PointStamped& msg,
+    Eigen::Vector3d& root_point);
+
   struct ArmAngleReference
   {
     bool valid = false;
@@ -176,6 +186,7 @@ private:
   int right_elbow_frame_id_ = -1;
   int left_wrist_frame_id_ = -1;
   int right_wrist_frame_id_ = -1;
+  std::map<std::string, int> frame_id_cache_;
 
   // Command interface stride: (position, velocity, stiffness, damping) per joint.
   // State interface stride: (position, velocity) per joint.

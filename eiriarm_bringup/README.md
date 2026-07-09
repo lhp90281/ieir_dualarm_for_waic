@@ -311,7 +311,7 @@ ros2 launch eiriarm_bringup real_robot.launch.py controller:=cartesian_position
 消息类型：
 
 - 左右目标：`geometry_msgs/msg/PoseStamped`
-- hand/tracker 点：`geometry_msgs/msg/PointStamped`，坐标在 `base_footprint`/URDF world 下；只在 `enable_arm_angle_control=true` 时用于计算标量臂角误差，不作为 link 位置目标
+- hand/tracker 点：`geometry_msgs/msg/PointStamped`，支持 `base_footprint`、`base_link`、`torso_link` 等 URDF frame；只在 `enable_arm_angle_control=true` 时用于计算标量臂角误差，不作为 link 位置目标
 - homing：`std_msgs/msg/String`，值为 `left`、`right` 或 `both`
 
 它发布：
@@ -394,7 +394,7 @@ python /home/lhp/ros2_ws/install/eiriarm_controllers/lib/eiriarm_controllers/pic
 
 按住左/右 grip 激活对应手臂；松开 grip 时桥接会发布当前测量末端姿态作为保持目标，并重置下一次遥操作基准。`B` 键会临时切到关节位置控制并回到 `readypose`，完成后再切回笛卡尔控制。
 
-腰部模型下，Pico bridge 默认把手柄位置/姿态增量解释在 `torso_link` 局部坐标系，再转换到 `base_footprint` 发布给笛卡尔控制器；这样 `waist_yaw_joint` 旋转后，手柄前后仍对应 torso 前后。TF 查询默认使用 `base_link -> torso_link`，发布 frame 仍是 `base_footprint`。需要临时回到旧的 base/world 增量逻辑时加 `--arm-delta-frame base`。
+腰部模型下，Pico bridge 默认把手柄位置/姿态增量解释在 `torso_link` 局部坐标系，并以 `frame_id=torso_link` 发布给笛卡尔控制器；控制器内部会用当前 Pinocchio FK 转到模型 root 后再做 IK。这样 `waist_yaw_joint` 旋转后，手柄前后仍对应 torso 前后，也方便后续视觉目标直接在 torso 下标定。grip 按下瞬间仍会查询一次 `base_link -> torso_link`，用于把当前末端状态转换成 torso 下的遥操作基准。需要临时回到旧的 base/world 增量逻辑时加 `--arm-delta-frame base`。
 
 手臂遥操作平移增量当前默认：`--arm-delta-x-sign 1 --arm-delta-y-sign -1 --arm-delta-z-sign -1`。如果某个平移方向反了，只改对应 delta sign。
 

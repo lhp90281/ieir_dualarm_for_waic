@@ -1,0 +1,85 @@
+identified_at: '2026-06-02T11:00:28'
+channel: 2
+mode: hard-stop
+note: zero_offset = raw_at_reference - urdf_pos_at_reference. Apply at runtime as
+  urdf_pos = axis_sign * (raw_pos - zero_offset). axis_sign defaults to 1; verify
+  each joint after launch by hand-pushing and watching /joint_states, flip to -1 here
+  for any joint that moves backwards.
+offsets:
+- slot: 0
+  name: right_joint_0
+  motor_type: DM8009
+  reference: hard-stop-positive
+  limit_side: positive
+  urdf_pos_at_reference: 3.1416
+  raw_at_reference: 3.2625694274902344
+  sample_spread: 0.0
+  sample_count: 175
+  zero_offset: 0.12096942749023443
+  axis_sign: 1
+- slot: 1
+  name: right_joint_1
+  motor_type: DM8009
+  reference: hard-stop-negative
+  limit_side: negative
+  urdf_pos_at_reference: -0.4363
+  raw_at_reference: 0.6254291534423828
+  sample_spread: 0.0003814697265625
+  sample_count: 175
+  zero_offset: 1.061729153442383
+  axis_sign: 1
+- slot: 2
+  name: right_joint_2
+  motor_type: DM4340P
+  reference: hard-stop-negative
+  limit_side: negative
+  urdf_pos_at_reference: -2.618
+  raw_at_reference: -3.8767452239990234
+  sample_spread: 0.0
+  sample_count: 175
+  zero_offset: -1.2587452239990236
+  axis_sign: 1
+- slot: 3
+  name: right_joint_3
+  motor_type: DM4340
+  reference: hard-stop-negative
+  limit_side: negative
+  urdf_pos_at_reference: -1.5708
+  raw_at_reference: -4.417677879333496
+  sample_spread: 0.0
+  sample_count: 175
+  zero_offset: -2.846877879333496
+  axis_sign: 1
+- slot: 4
+  name: right_joint_4
+  motor_type: DM4310
+  reference: hard-stop-negative
+  limit_side: negative
+  urdf_pos_at_reference: -2.618
+  raw_at_reference: -3.8637752532958984
+  sample_spread: 0.0003814697265625
+  sample_count: 175
+  zero_offset: -1.2457752532958986
+  axis_sign: 1
+- slot: 5
+  name: right_joint_5
+  motor_type: DM4310
+  reference: hard-stop-negative
+  limit_side: negative
+  urdf_pos_at_reference: -0.8098
+  raw_at_reference: -3.854238510131836
+  sample_spread: 0.0003814697265625
+  sample_count: 175
+  zero_offset: -3.044438510131836
+  axis_sign: 1
+- slot: 6
+  name: right_joint_6
+  motor_type: DM4310
+  reference: hard-stop-negative
+  limit_side: negative
+  urdf_pos_at_reference: -1.5708
+  raw_at_reference: -3.7817583084106445
+  sample_spread: 0.000762939453125
+  sample_count: 175
+  zero_offset: -2.2109583084106443
+  axis_sign: 1

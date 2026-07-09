@@ -266,18 +266,18 @@ class PicoArmAngleBridge(Node):
         if self.waist_planar_target is None:
             self.waist_planar_target = np.array(self.waist_planar_state, dtype=float)
 
-    def _publish_pose(self, pub, pos, quat):
+    def _publish_pose(self, pub, pos, quat, frame_id=None):
         msg = PoseStamped()
         msg.header.stamp = self.get_clock().now().to_msg()
-        msg.header.frame_id = self.args.world_frame
+        msg.header.frame_id = frame_id if frame_id is not None else self.args.world_frame
         msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = [float(x) for x in pos]
         msg.pose.orientation.x, msg.pose.orientation.y, msg.pose.orientation.z, msg.pose.orientation.w = [float(x) for x in quat_normalize(quat)]
         pub.publish(msg)
 
-    def _publish_point(self, pub, pos):
+    def _publish_point(self, pub, pos, frame_id=None):
         msg = PointStamped()
         msg.header.stamp = self.get_clock().now().to_msg()
-        msg.header.frame_id = self.args.world_frame
+        msg.header.frame_id = frame_id if frame_id is not None else self.args.world_frame
         msg.point.x, msg.point.y, msg.point.z = [float(x) for x in pos]
         pub.publish(msg)
 
@@ -668,7 +668,8 @@ class PicoArmAngleBridge(Node):
             tracker_vector = self._filter_tracker(arm, tracker_vector)
 
         xr_pos_robot = (self.axis_map @ xr_pos) * self.arm_delta_sign
-        torso_tf = self._lookup_torso_transform()
+        use_torso_target = self.args.arm_delta_frame == "torso"
+        torso_tf = self._lookup_torso_transform() if (use_torso_target and not arm.active) else None
 
         if not arm.active:
             self._publish_reset(reset_pub)
@@ -678,7 +679,7 @@ class PicoArmAngleBridge(Node):
             arm.ref_xr_pos = xr_pos_robot
             arm.ref_xr_quat = xr_quat
             arm.ref_tracker_pos = None
-            if torso_tf is not None:
+            if use_torso_target and torso_tf is not None:
                 torso_pos, torso_rot = torso_tf
                 arm.ref_torso_pos = torso_rot.T @ (arm.ref_robot_pos - torso_pos)
                 arm.ref_torso_quat = mat_to_quat(torso_rot.T @ quat_to_mat(arm.ref_robot_quat))
@@ -700,24 +701,24 @@ class PicoArmAngleBridge(Node):
         r_delta_control = self.axis_map @ r_delta_xr @ self.axis_map.T
         r_delta_control = self._apply_arm_rotation_sign(r_delta_control)
 
-        if torso_tf is not None and arm.ref_torso_pos is not None and arm.ref_torso_quat is not None:
-            torso_pos, torso_rot = torso_tf
+        if use_torso_target and arm.ref_torso_pos is not None and arm.ref_torso_quat is not None:
             target_pos_torso = arm.ref_torso_pos + delta_pos
-            target_pos = torso_pos + torso_rot @ target_pos_torso
-            target_quat = mat_to_quat(
-                torso_rot @ r_delta_control @ quat_to_mat(arm.ref_torso_quat))
+            target_pos = target_pos_torso
+            target_quat = mat_to_quat(r_delta_control @ quat_to_mat(arm.ref_torso_quat))
+            target_frame = self.args.torso_frame
             tracker_vector_base = None
             if tracker_vector is not None:
-                tracker_vector_base = torso_rot @ (tracker_vector * self.tracker_vector_scale)
+                tracker_vector_base = tracker_vector * self.tracker_vector_scale
         else:
             target_pos = arm.ref_robot_pos + delta_pos
             target_quat = mat_to_quat(r_delta_control @ quat_to_mat(arm.ref_robot_quat))
+            target_frame = self.args.world_frame
             tracker_vector_base = None
             if tracker_vector is not None:
                 tracker_vector_base = tracker_vector * self.tracker_vector_scale
 
-        self._publish_pose(pose_pub, target_pos, target_quat)
-        self._publish_point(hand_pub, target_pos)
+        self._publish_pose(pose_pub, target_pos, target_quat, target_frame)
+        self._publish_point(hand_pub, target_pos, target_frame)
 
         if tracker_vector_base is not None:
             # Publish a synthetic robot-frame tracker point. Its absolute
@@ -725,7 +726,8 @@ class PicoArmAngleBridge(Node):
             # tracker - hand is used by the controller.
             self._publish_point(
                 tracker_pub,
-                target_pos + tracker_vector_base)
+                target_pos + tracker_vector_base,
+                target_frame)
 
         self._accept_input_sample(arm, xr_pos_robot, xr_quat, tracker_vector)
         arm.last_grip = grip
